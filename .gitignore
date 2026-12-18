@@ -1,0 +1,18 @@
+# Dependencies & Build Artifacts
+node_modules/
+dist/
+src-tauri/target/
+release/
+artifacts/
+
+# Local Secrets, Logs & Personal Live Captures
+.env
+.env.local
+*.log
+tests/fixtures/live_*.png
+
+# OS & Editor Files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

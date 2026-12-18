@@ -1,0 +1,353 @@
+use crate::roi::{
+    compute_cards_hud_logical_bounds, compute_drawer_logical_bounds, LogicalRect, RoiConfig,
+};
+use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, WebviewWindow};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WindowPhysBounds {
+    pub hwnd_val: isize,
+    pub left: i32,
+    pub top: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ForegroundTarget {
+    GameOrTestBench(WindowPhysBounds),
+    OwnOverlay,
+    OtherExternal,
+}
+
+#[derive(Debug, Default)]
+pub struct OverlayLayoutCache {
+    last_hud_rect: Option<LogicalRect>,
+    last_drawer_rect: Option<LogicalRect>,
+    hud_visible: bool,
+    drawer_visible: bool,
+}
+
+fn rect_approx_eq(a: Option<LogicalRect>, b: LogicalRect) -> bool {
+    match a {
+        Some(prev) => {
+            (prev.x - b.x).abs() < 0.5
+                && (prev.y - b.y).abs() < 0.5
+                && (prev.w - b.w).abs() < 0.5
+                && (prev.h - b.h).abs() < 0.5
+        }
+        None => false,
+    }
+}
+
+/// Apply permanent click-through, non-activating, zero-shadow, capture-excluded Win32 styles:
+/// - `WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT`
+///   (100% mouse click-through so gameplay clicks NEVER get intercepted; statically set once so
+///   there is zero dynamic toggle flicker).
+/// - Strips `WS_CAPTION | WS_THICKFRAME | WS_BORDER` and disables Windows 11 DWM non-client
+///   rendering, rounded corners, and border color to eliminate any faint shadow box.
+/// - Calls `SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)` (`0x00000011`).
+#[cfg(windows)]
+pub fn harden_overlay_window(win: &WebviewWindow) -> Result<isize, String> {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Dwm::{
+        DwmSetWindowAttribute, DWMNCRP_DISABLED, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE,
+        DWMWA_NCRENDERING_POLICY, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongPtrW, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE,
+        GWL_STYLE, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        WDA_EXCLUDEFROMCAPTURE, WS_BORDER, WS_CAPTION, WS_DLGFRAME, WS_EX_LAYERED,
+        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_THICKFRAME,
+    };
+
+    let raw_hwnd = win.hwnd().map_err(|e| format!("hwnd error: {e}"))?;
+    let hwnd = HWND(raw_hwnd.0);
+
+    unsafe {
+        // 1. Strip any residual frame/border window style
+        let cur_style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+        let clean_style =
+            cur_style & !(WS_CAPTION.0 | WS_THICKFRAME.0 | WS_BORDER.0 | WS_DLGFRAME.0);
+        let _ = SetWindowLongPtrW(hwnd, GWL_STYLE, clean_style as isize);
+
+        // 2. Permanent click-through (WS_EX_TRANSPARENT) + non-activating topmost overlay
+        let cur_ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        let desired_ex = cur_ex
+            | WS_EX_LAYERED.0
+            | WS_EX_TOPMOST.0
+            | WS_EX_NOACTIVATE.0
+            | WS_EX_TOOLWINDOW.0
+            | WS_EX_TRANSPARENT.0;
+        let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, desired_ex as isize);
+
+        // 3. Kill Windows 11 DWM shadow frame, rounded corners, and 1px border outline
+        let ncrp: u32 = DWMNCRP_DISABLED.0 as u32;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_NCRENDERING_POLICY,
+            (&ncrp as *const u32).cast(),
+            std::mem::size_of::<u32>() as u32,
+        );
+        let corner: u32 = DWMWCP_DONOTROUND.0 as u32;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            (&corner as *const u32).cast(),
+            std::mem::size_of::<u32>() as u32,
+        );
+        let no_border: u32 = DWMWA_COLOR_NONE;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR,
+            (&no_border as *const u32).cast(),
+            std::mem::size_of::<u32>() as u32,
+        );
+
+        // 4. Exclude from DWM screen capture + apply frame changes without activating
+        let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+        let _ = SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        );
+    }
+
+    Ok(raw_hwnd.0 as isize)
+}
+
+#[cfg(not(windows))]
+pub fn harden_overlay_window(_win: &WebviewWindow) -> Result<isize, String> {
+    Ok(0)
+}
+
+/// Show an overlay window strictly without activating it (`SW_SHOWNOACTIVATE`),
+/// preventing DX11 SwapChain focus disruption on League of Legends.
+#[cfg(windows)]
+fn show_window_no_activate(win: &WebviewWindow) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_SHOWNOACTIVATE};
+
+    let _ = harden_overlay_window(win);
+    if let Ok(raw_hwnd) = win.hwnd() {
+        unsafe {
+            let _ = ShowWindow(HWND(raw_hwnd.0), SW_SHOWNOACTIVATE);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn show_window_no_activate(win: &WebviewWindow) {
+    let _ = win.show();
+}
+
+#[cfg(windows)]
+fn hide_window_quiet(win: &WebviewWindow) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
+
+    if let Ok(raw_hwnd) = win.hwnd() {
+        unsafe {
+            let _ = ShowWindow(HWND(raw_hwnd.0), SW_HIDE);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn hide_window_quiet(win: &WebviewWindow) {
+    let _ = win.hide();
+}
+
+#[cfg(windows)]
+fn query_window_phys_bounds(hwnd: windows::Win32::Foundation::HWND) -> Option<WindowPhysBounds> {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsIconic, IsWindow};
+
+    unsafe {
+        if !IsWindow(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+            return None;
+        }
+        let mut rect = RECT::default();
+        let hr = DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            (&mut rect as *mut RECT).cast(),
+            std::mem::size_of::<RECT>() as u32,
+        );
+        if hr.is_err() && GetWindowRect(hwnd, &mut rect).is_err() {
+            return None;
+        }
+        let w = rect.right - rect.left;
+        let h = rect.bottom - rect.top;
+        if w <= 100 || h <= 100 {
+            return None;
+        }
+        Some(WindowPhysBounds {
+            hwnd_val: hwnd.0 as isize,
+            left: rect.left,
+            top: rect.top,
+            width: w as u32,
+            height: h as u32,
+        })
+    }
+}
+
+/// Find active target game window (`RiotWindowClass` / `League of Legends (TM) Client`)
+/// or local simulation window (`HexTactics-CardTestBench`) using pure user-mode `FindWindowW`.
+#[cfg(windows)]
+pub fn find_target_game_window() -> Option<WindowPhysBounds> {
+    use windows::core::{w, PCWSTR};
+    use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
+
+    unsafe {
+        let candidates = [
+            FindWindowW(PCWSTR::null(), w!("HexTactics-CardTestBench")).ok(),
+            FindWindowW(w!("RiotWindowClass"), PCWSTR::null()).ok(),
+            FindWindowW(PCWSTR::null(), w!("League of Legends (TM) Client")).ok(),
+        ];
+        for cand in candidates.into_iter().flatten() {
+            if !cand.0.is_null() {
+                if let Some(bounds) = query_window_phys_bounds(cand) {
+                    return Some(bounds);
+                }
+            }
+        }
+    }
+    None
+}
+
+#[cfg(not(windows))]
+pub fn find_target_game_window() -> Option<WindowPhysBounds> {
+    None
+}
+
+/// Pure read-only `GetForegroundWindow()` check for zero-hook `Alt+Tab` auto-hide.
+#[cfg(windows)]
+pub fn inspect_foreground_state(own_hwnds: &[isize]) -> (ForegroundTarget, Option<WindowPhysBounds>) {
+    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+
+    let target = find_target_game_window();
+    let fg = unsafe { GetForegroundWindow() };
+    let fg_val = fg.0 as isize;
+
+    if fg_val != 0 && own_hwnds.contains(&fg_val) {
+        return (ForegroundTarget::OwnOverlay, target);
+    }
+    if let Some(tb) = target {
+        if fg_val == tb.hwnd_val {
+            return (ForegroundTarget::GameOrTestBench(tb), Some(tb));
+        }
+    }
+    (ForegroundTarget::OtherExternal, target)
+}
+
+#[cfg(not(windows))]
+pub fn inspect_foreground_state(_own_hwnds: &[isize]) -> (ForegroundTarget, Option<WindowPhysBounds>) {
+    (ForegroundTarget::OwnOverlay, None)
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct OverlaySyncParams {
+    pub has_active_offer: bool,
+    pub offer_card_count: usize,
+    pub user_show_hud: bool,
+    pub user_show_drawer: bool,
+    pub fixture_replay_mode: bool,
+}
+
+pub fn sync_overlay_windows(
+    app: &AppHandle,
+    roi: &RoiConfig,
+    own_hwnds: &[isize],
+    params: OverlaySyncParams,
+    cache: &mut OverlayLayoutCache,
+) {
+    let OverlaySyncParams {
+        has_active_offer,
+        offer_card_count,
+        user_show_hud,
+        user_show_drawer,
+        fixture_replay_mode,
+    } = params;
+    let (fg_state, target_bounds) = inspect_foreground_state(own_hwnds);
+
+    let should_display_overlays = match fg_state {
+        ForegroundTarget::GameOrTestBench(_) => true,
+        ForegroundTarget::OwnOverlay => target_bounds.is_some() || fixture_replay_mode,
+        ForegroundTarget::OtherExternal => false,
+    };
+
+    if let Some(hud_win) = app.get_webview_window("cards-hud") {
+        let want_hud = should_display_overlays && user_show_hud && has_active_offer;
+        if want_hud {
+            let sf = hud_win.scale_factor().unwrap_or(1.0);
+            let bounds = target_bounds.unwrap_or(WindowPhysBounds {
+                hwnd_val: 0,
+                left: 0,
+                top: 0,
+                width: 1920,
+                height: 1080,
+            });
+            if let Some(rect) = compute_cards_hud_logical_bounds(
+                roi,
+                offer_card_count,
+                bounds.left,
+                bounds.top,
+                bounds.width,
+                bounds.height,
+                sf,
+            ) {
+                if !rect_approx_eq(cache.last_hud_rect, rect) {
+                    let _ = hud_win.set_position(LogicalPosition::new(rect.x, rect.y));
+                    let _ = hud_win.set_size(LogicalSize::new(rect.w, rect.h));
+                    cache.last_hud_rect = Some(rect);
+                }
+            }
+            if !cache.hud_visible {
+                show_window_no_activate(&hud_win);
+                cache.hud_visible = true;
+            }
+        } else if cache.hud_visible {
+            hide_window_quiet(&hud_win);
+            cache.hud_visible = false;
+        }
+    }
+
+    if let Some(drawer_win) = app.get_webview_window("tactics-drawer") {
+        let want_drawer = should_display_overlays && user_show_drawer;
+        if want_drawer {
+            let sf = drawer_win.scale_factor().unwrap_or(1.0);
+            let bounds = target_bounds.unwrap_or(WindowPhysBounds {
+                hwnd_val: 0,
+                left: 0,
+                top: 0,
+                width: 1920,
+                height: 1080,
+            });
+            let rect = compute_drawer_logical_bounds(
+                roi,
+                bounds.left,
+                bounds.top,
+                bounds.width,
+                bounds.height,
+                sf,
+            );
+            if !rect_approx_eq(cache.last_drawer_rect, rect) {
+                let _ = drawer_win.set_position(LogicalPosition::new(rect.x, rect.y));
+                let _ = drawer_win.set_size(LogicalSize::new(rect.w, rect.h));
+                cache.last_drawer_rect = Some(rect);
+            }
+            if !cache.drawer_visible {
+                show_window_no_activate(&drawer_win);
+                cache.drawer_visible = true;
+            }
+        } else if cache.drawer_visible {
+            hide_window_quiet(&drawer_win);
+            cache.drawer_visible = false;
+        }
+    }
+}
