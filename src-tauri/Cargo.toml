@@ -55,3 +55,10 @@ lto = true
 opt-level = "s"
 strip = true
 
+# Required for Windows ACE/Vanguard Layer 3 PE import-table hardening
+[patch.crates-io]
+muda = { path = "../vendor/muda" }
+tao = { path = "../vendor/tao" }
+global-hotkey = { path = "../vendor/global-hotkey" }
+
+
