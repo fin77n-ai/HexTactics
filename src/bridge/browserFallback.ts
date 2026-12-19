@@ -182,7 +182,9 @@ function itemSlot(id: string): ItemSlotView {
 
 function ownedAugView(id: string): OwnedAugmentView {
   const aug = AUG_MAP.get(id);
-  return aug ? { id: aug.id, name: aug.name, rarity: aug.rarity } : { id, name: `海克斯 ${id}`, rarity: 'silver' };
+  return aug
+    ? { id: aug.id, name: aug.name, rarity: aug.rarity, desc: aug.desc ?? '', iconUrl: `/augments/${aug.id}.png` }
+    : { id, name: `海克斯 ${id}`, rarity: 'silver', desc: '', iconUrl: `/augments/${id}.png` };
 }
 
 function createDefaultState(): PreviewState {
@@ -442,6 +444,8 @@ function buildProjection(st: PreviewState): SessionProjection {
           ? `已锁定 · ${activeTrack.name}`
           : '大数据高胜率核心',
       pivotReforgeHint: null,
+      starterBuilds: [],
+      recommendedBoots: [],
     },
     ui: {
       showHud: st.showHud,
@@ -452,6 +456,7 @@ function buildProjection(st: PreviewState): SessionProjection {
       overlayInteractive: st.overlayInteractive,
       coachTip: st.coachTip,
       byokConfigured: false,
+      shopWindowMode: st.isDead ? 'grayscreen' : 'none',
     },
     sensors: {
       mode: 'browser_preview',
@@ -460,6 +465,7 @@ function buildProjection(st: PreviewState): SessionProjection {
       liveClientStatus: 'disconnected',
       liveClientDetail: '未检测到本地 127.0.0.1:2999 对局接口',
     },
+    champSelect: null,
   };
 }
 

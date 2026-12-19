@@ -1,6 +1,7 @@
 pub mod byok;
 pub mod domain;
 pub mod engine;
+pub mod lcu;
 pub mod liveclient;
 pub mod overlay;
 pub mod roi;
@@ -70,6 +71,14 @@ fn dispatch_and_broadcast(
 ) -> Result<SessionProjection, String> {
     let is_rescan = matches!(command, SessionCommand::TriggerRescan);
     let is_interactive_change = matches!(command, SessionCommand::SetOverlayInteractive { .. });
+    let should_restore_focus = matches!(
+        command,
+        SessionCommand::LockAugment { .. }
+            | SessionCommand::SelectTrack { .. }
+            | SessionCommand::ToggleThreatTag { .. }
+            | SessionCommand::DismissOffer
+            | SessionCommand::ToggleOwnedItem { .. }
+    );
 
     let proj = {
         let mut session = runtime
@@ -85,6 +94,9 @@ fn dispatch_and_broadcast(
     }
     if is_interactive_change {
         apply_overlay_interactivity(app, proj.ui.overlay_interactive);
+    }
+    if should_restore_focus {
+        crate::overlay::restore_game_focus();
     }
 
     let _ = app.emit("session:updated", &proj);
@@ -707,6 +719,52 @@ pub fn run() {
                                 last_health = next_health;
                             }
                             std::thread::sleep(Duration::from_millis(850));
+                        }
+                    })
+                    .ok();
+
+                // Thread D: LCU Champ Select 60s Bench Win-Rate Radar Thread
+                let tx_lcu = event_tx.clone();
+                let stop_lcu = Arc::clone(&shutdown);
+                let rt_lcu = Arc::clone(&rt_setup);
+                std::thread::Builder::new()
+                    .name("hextactics-lcu".to_string())
+                    .spawn(move || {
+                        std::thread::sleep(Duration::from_millis(600));
+                        let Ok(mut poller) = crate::lcu::LcuPoller::new() else {
+                            return;
+                        };
+                        let mut last_snap: Option<crate::lcu::ChampSelectRawSnapshot> = None;
+                        while !stop_lcu.load(Ordering::Relaxed) {
+                            let in_live_match = rt_lcu
+                                .session
+                                .lock()
+                                .map(|s| s.has_live_match())
+                                .unwrap_or(false);
+                            if !in_live_match {
+                                match poller.poll_champ_select() {
+                                    Ok(Some(snap)) => {
+                                        if last_snap.as_ref() != Some(&snap) {
+                                            let _ = tx_lcu.send(PresenterWake::Sensor(
+                                                GameEvent::ChampSelectUpdated(snap.clone()),
+                                            ));
+                                            last_snap = Some(snap);
+                                        }
+                                    }
+                                    Ok(None) => {
+                                        if last_snap.is_some() {
+                                            let _ = tx_lcu.send(PresenterWake::Sensor(
+                                                GameEvent::ChampSelectEnded,
+                                            ));
+                                            last_snap = None;
+                                        }
+                                    }
+                                    Err(_) => {}
+                                }
+                            } else if last_snap.is_some() {
+                                last_snap = None;
+                            }
+                            std::thread::sleep(Duration::from_millis(1300));
                         }
                     })
                     .ok();

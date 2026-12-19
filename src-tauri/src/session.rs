@@ -30,6 +30,10 @@ pub struct AugmentBrief {
     pub id: String,
     pub name: String,
     pub rarity: AugmentRarity,
+    #[serde(default)]
+    pub desc: String,
+    #[serde(default)]
+    pub icon_url: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -168,6 +172,10 @@ pub struct OwnedAugmentView {
     pub id: String,
     pub name: String,
     pub rarity: AugmentRarity,
+    #[serde(default)]
+    pub desc: String,
+    #[serde(default)]
+    pub icon_url: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -244,6 +252,10 @@ pub struct ScoredCardView {
     pub tag: String,
     pub badge: String,
     pub rationale: String,
+    #[serde(default)]
+    pub desc: String,
+    #[serde(default)]
+    pub icon_url: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -307,6 +319,36 @@ pub struct TacticalPlanView {
     pub build_phase_label: String,
     #[serde(default)]
     pub pivot_reforge_hint: Option<String>,
+    #[serde(default)]
+    pub starter_builds: Vec<Vec<ItemSlotView>>,
+    #[serde(default)]
+    pub recommended_boots: Vec<ItemSlotView>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChampSelectHeroEntryView {
+    pub hero_id: String,
+    pub name: String,
+    pub title: String,
+    pub icon_url: String,
+    pub win_rate: f64,
+    pub pick_rate: f64,
+    pub tier: u8,
+    pub is_current_pick: bool,
+    pub delta_vs_current: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChampSelectRadarView {
+    pub active: bool,
+    pub phase: String,
+    pub time_left_sec: u32,
+    pub current_hero: Option<ChampSelectHeroEntryView>,
+    pub bench_heroes: Vec<ChampSelectHeroEntryView>,
+    pub best_swap_hero_id: Option<String>,
+    pub swap_advice: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -320,6 +362,8 @@ pub struct UiStateView {
     pub overlay_interactive: bool,
     pub coach_tip: Option<String>,
     pub byok_configured: bool,
+    #[serde(default)]
+    pub shop_window_mode: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -339,6 +383,8 @@ pub struct SessionProjection {
     pub plan: TacticalPlanView,
     pub ui: UiStateView,
     pub sensors: SensorHealthView,
+    #[serde(default)]
+    pub champ_select: Option<ChampSelectRadarView>,
 }
 
 pub struct TacticalSession {
@@ -355,6 +401,12 @@ pub struct TacticalSession {
     sensors: SensorHealthView,
     has_live_match: bool,
     announced_opening: bool,
+    prev_is_dead: bool,
+    auto_opened_for_shop: bool,
+    fountain_prompted_this_match: bool,
+    shop_window_mode: String,
+    champ_select_raw: Option<crate::lcu::ChampSelectRawSnapshot>,
+    champ_select_drawer_opened: bool,
 }
 
 impl TacticalSession {
@@ -393,11 +445,21 @@ impl TacticalSession {
             },
             has_live_match: false,
             announced_opening: false,
+            prev_is_dead: false,
+            auto_opened_for_shop: false,
+            fountain_prompted_this_match: false,
+            shop_window_mode: "none".to_string(),
+            champ_select_raw: None,
+            champ_select_drawer_opened: false,
         }
     }
 
     pub fn is_dead(&self) -> bool {
         self.state.board.is_dead
+    }
+
+    pub fn has_live_match(&self) -> bool {
+        self.has_live_match
     }
 
     pub fn set_byok_configured(&mut self, configured: bool) {
@@ -473,7 +535,7 @@ impl TacticalSession {
                         .unwrap_or_else(|| id.clone()),
                     win_rate: stat.win_rate,
                     pick_rate: stat.pick_rate,
-                    icon_url: StatsDb::hero_icon_url(id),
+                    icon_url: self.db.hero_icon_url_for(id),
                     damage_profile,
                     tier,
                 }
@@ -493,6 +555,8 @@ impl TacticalSession {
                 id: id.clone(),
                 name: meta.name.clone(),
                 rarity: meta.rarity,
+                desc: self.db.augment_desc(id),
+                icon_url: self.db.augment_icon_url(id),
             })
             .collect();
         augments.sort_by(|a, b| a.id.cmp(&b.id));
@@ -683,6 +747,7 @@ impl TacticalSession {
             }
             SessionCommand::ToggleDrawer => {
                 self.show_drawer = !self.show_drawer;
+                self.auto_opened_for_shop = false;
                 if self.show_drawer {
                     self.overlay_interactive = true;
                 }
@@ -724,6 +789,12 @@ impl TacticalSession {
                 self.announced_opening = false;
                 self.coach_tip = None;
                 self.overlay_interactive = true;
+                self.prev_is_dead = false;
+                self.auto_opened_for_shop = false;
+                self.fountain_prompted_this_match = false;
+                self.shop_window_mode = "none".to_string();
+                self.champ_select_raw = None;
+                self.champ_select_drawer_opened = false;
             }
         }
         self.projection()
@@ -799,12 +870,97 @@ impl TacticalSession {
                     })
                     .collect();
                 self.has_live_match = true;
+                self.champ_select_raw = None;
+                self.champ_select_drawer_opened = false;
                 self.sensors.live_client_status = "ok".to_string();
                 self.sensors.live_client_detail =
                     format!("2999 已连接 ({:.0}s)", self.state.board.game_time_seconds);
+                self.update_shop_window_rhythm(is_new_match);
+            }
+            crate::sensor::GameEvent::ChampSelectUpdated(snapshot) => {
+                if !self.has_live_match {
+                    if snapshot.my_champion_id > 0 {
+                        let my_id = snapshot.my_champion_id.to_string();
+                        if self.db.heroes_all.contains_key(&my_id) && self.state.hero_id != my_id {
+                            self.state.hero_id = my_id.clone();
+                            self.state.board.hero_id = my_id;
+                            self.state.selected_track_id = None;
+                        }
+                    }
+                    if !self.champ_select_drawer_opened {
+                        self.champ_select_drawer_opened = true;
+                        self.show_drawer = true;
+                    }
+                    self.champ_select_raw = Some(snapshot);
+                }
+            }
+            crate::sensor::GameEvent::ChampSelectEnded => {
+                self.champ_select_raw = None;
+                self.champ_select_drawer_opened = false;
             }
         }
         self.projection()
+    }
+
+    fn update_shop_window_rhythm(&mut self, is_new_match: bool) {
+        if is_new_match {
+            self.prev_is_dead = false;
+            self.auto_opened_for_shop = false;
+            self.fountain_prompted_this_match = false;
+            self.shop_window_mode = "none".to_string();
+        }
+
+        let now_is_dead = self.state.board.is_dead;
+        let t = self.state.board.game_time_seconds;
+        let no_items = self.state.board.owned_item_ids.is_empty();
+
+        // Opening Fountain (< 38.0s)
+        if !now_is_dead
+            && !self.fountain_prompted_this_match
+            && (is_new_match || ((0.1..=38.0).contains(&t) && no_items))
+        {
+            self.fountain_prompted_this_match = true;
+            if !self.show_drawer {
+                self.show_drawer = true;
+                self.auto_opened_for_shop = true;
+            }
+            self.shop_window_mode = "fountain".to_string();
+        }
+
+        // Death Transition (!prev_is_dead && now_is_dead)
+        if !self.prev_is_dead && now_is_dead {
+            if !self.show_drawer {
+                self.show_drawer = true;
+                self.auto_opened_for_shop = true;
+            }
+            self.shop_window_mode = "grayscreen".to_string();
+        }
+
+        // Respawn Transition (prev_is_dead && !now_is_dead)
+        if self.prev_is_dead && !now_is_dead {
+            self.shop_window_mode = "none".to_string();
+            if self.auto_opened_for_shop
+                && !self.drawer_pinned
+                && self.state.offered_augments.is_empty()
+            {
+                self.show_drawer = false;
+                self.auto_opened_for_shop = false;
+            }
+        }
+
+        // Leaving Fountain Window
+        if self.shop_window_mode == "fountain" && (t > 42.0 || !no_items) && !now_is_dead {
+            self.shop_window_mode = "none".to_string();
+            if self.auto_opened_for_shop
+                && !self.drawer_pinned
+                && self.state.offered_augments.is_empty()
+            {
+                self.show_drawer = false;
+                self.auto_opened_for_shop = false;
+            }
+        }
+
+        self.prev_is_dead = now_is_dead;
     }
 
     fn apply_board_patch(&mut self, patch: BoardPatchInput) {
@@ -845,6 +1001,7 @@ impl TacticalSession {
         if let Some(melee_override) = patch.enemy_melee_override {
             self.state.board.enemy_melee_override = Some(melee_override.min(5));
         }
+        self.update_shop_window_rhythm(false);
     }
 
     fn load_preset(&mut self, preset_id: &str) {
@@ -1019,6 +1176,8 @@ impl TacticalSession {
                     id: aug_id.clone(),
                     name: meta.name.clone(),
                     rarity: meta.rarity,
+                    desc: self.db.augment_desc(aug_id),
+                    icon_url: self.db.augment_icon_url(aug_id),
                 });
             }
         }
@@ -1050,6 +1209,8 @@ impl TacticalSession {
                         .map(|m| m.name.clone())
                         .unwrap_or_else(|| format!("海克斯 #{id}")),
                     rarity: meta.map(|m| m.rarity).unwrap_or(AugmentRarity::Gold),
+                    desc: self.db.augment_desc(id),
+                    icon_url: self.db.augment_icon_url(id),
                 }
             })
             .collect();
@@ -1084,6 +1245,8 @@ impl TacticalSession {
                     id: id.clone(),
                     name: meta.map(|m| m.name.clone()).unwrap_or_else(|| id.clone()),
                     rarity: meta.map(|m| m.rarity).unwrap_or(AugmentRarity::Gold),
+                    desc: self.db.augment_desc(id),
+                    icon_url: self.db.augment_icon_url(id),
                 }
             })
             .collect();
@@ -1182,6 +1345,8 @@ impl TacticalSession {
                     tag: tag.to_string(),
                     badge: c.badge.clone(),
                     rationale: c.reason.clone(),
+                    desc: c.desc.clone(),
+                    icon_url: c.icon_url.clone(),
                 }
             })
             .collect();
@@ -1208,11 +1373,34 @@ impl TacticalSession {
             )
         };
 
+        let starter_builds: Vec<Vec<ItemSlotView>> = plan
+            .mayhem_profile
+            .as_ref()
+            .map(|p| {
+                p.starter_builds
+                    .iter()
+                    .take(2)
+                    .map(|set| set.iter().map(|id| self.build_item_slot(id)).collect())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let recommended_boots: Vec<ItemSlotView> = plan
+            .mayhem_profile
+            .as_ref()
+            .map(|p| {
+                p.recommended_boots
+                    .iter()
+                    .take(2)
+                    .map(|id| self.build_item_slot(id))
+                    .collect()
+            })
+            .unwrap_or_default();
+
         let plan_view = TacticalPlanView {
             hero_id: plan.hero_id.clone(),
             hero_name: plan.hero_name,
             hero_title: plan.hero_title,
-            hero_icon_url: StatsDb::hero_icon_url(&plan.hero_id),
+            hero_icon_url: self.db.hero_icon_url_for(&plan.hero_id),
             hero_base_win_rate: plan.hero_base_win_rate,
             damage_profile,
             active_track: plan.locked_track.as_ref().map(|t| {
@@ -1277,7 +1465,11 @@ impl TacticalSession {
             },
             build_phase_label: plan.build_phase_label,
             pivot_reforge_hint: plan.pivot_reforge_hint,
+            starter_builds,
+            recommended_boots,
         };
+
+        let champ_select = self.build_champ_select_view();
 
         SessionProjection {
             state: state_view,
@@ -1291,9 +1483,91 @@ impl TacticalSession {
                 overlay_interactive: self.overlay_interactive,
                 coach_tip: self.coach_tip.clone(),
                 byok_configured: self.byok_configured,
+                shop_window_mode: self.shop_window_mode.clone(),
             },
             sensors: self.sensors.clone(),
+            champ_select,
         }
+    }
+
+    fn build_champ_select_view(&self) -> Option<ChampSelectRadarView> {
+        let raw = self.champ_select_raw.as_ref()?;
+        let hero_stats = match self.state.band {
+            RatingBand::Top => &self.db.heroes_top,
+            RatingBand::All => &self.db.heroes_all,
+        };
+
+        let lookup_entry = |champ_id: u32, is_current: bool, current_wr: f64| -> Option<ChampSelectHeroEntryView> {
+            if champ_id == 0 {
+                return None;
+            }
+            let id_str = champ_id.to_string();
+            let stat = hero_stats
+                .get(&id_str)
+                .or_else(|| self.db.heroes_all.get(&id_str))?;
+            let tier = self
+                .db
+                .mayhem_champions
+                .champions
+                .get(&id_str)
+                .map(|c| c.tier.min(255) as u8)
+                .unwrap_or(0);
+            Some(ChampSelectHeroEntryView {
+                hero_id: id_str.clone(),
+                name: stat.name.clone(),
+                title: stat.title.clone(),
+                icon_url: self.db.hero_icon_url_for(&id_str),
+                win_rate: stat.win_rate,
+                pick_rate: stat.pick_rate,
+                tier,
+                is_current_pick: is_current,
+                delta_vs_current: if is_current { 0.0 } else { stat.win_rate - current_wr },
+            })
+        };
+
+        let current_hero = lookup_entry(raw.my_champion_id, true, 0.5);
+        let current_wr = current_hero.as_ref().map(|h| h.win_rate).unwrap_or(0.5);
+
+        let mut bench_heroes: Vec<ChampSelectHeroEntryView> = raw
+            .bench_champion_ids
+            .iter()
+            .filter_map(|&cid| lookup_entry(cid, false, current_wr))
+            .collect();
+        bench_heroes.sort_by(|a, b| {
+            b.win_rate
+                .partial_cmp(&a.win_rate)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+
+        let (best_swap_hero_id, swap_advice) = if let Some(top) = bench_heroes.first() {
+            if top.win_rate >= current_wr + 0.015 {
+                let tier_label = if top.tier > 0 { top.tier } else { 1 };
+                (
+                    Some(top.hero_id.clone()),
+                    format!(
+                        "🔥 备战席抢【{}】胜率 +{:.1}% ({:.1}% T{})",
+                        top.name,
+                        top.delta_vs_current * 100.0,
+                        top.win_rate * 100.0,
+                        tier_label
+                    ),
+                )
+            } else {
+                (None, "✅ 当前英雄已是备战席最优解".to_string())
+            }
+        } else {
+            (None, "✅ 当前英雄已是备战席最优解".to_string())
+        };
+
+        Some(ChampSelectRadarView {
+            active: true,
+            phase: raw.phase.clone(),
+            time_left_sec: raw.time_left_sec,
+            current_hero,
+            bench_heroes,
+            best_swap_hero_id,
+            swap_advice,
+        })
     }
 }
 
@@ -1725,5 +1999,133 @@ mod tests {
                 .any(|a| a.id == "anti_heartsteel_stack"),
             "tank_stack must emit anti_heartsteel_stack counter alert"
         );
+    }
+
+    #[test]
+    fn shop_window_rhythm_fountain_grayscreen_respawn_and_pinned_guard() {
+        let mut session = make_session();
+        assert!(!session.projection().ui.show_drawer);
+        assert_eq!(session.projection().ui.shop_window_mode, "none");
+
+        // (a) Opening fountain (< 38s, no items) auto-opens drawer in fountain mode
+        let p_fountain = session.apply_command(SessionCommand::UpdateBoard {
+            patch: BoardPatchInput {
+                game_time_seconds: Some(12.0),
+                is_dead: Some(false),
+                owned_item_ids: Some(vec![]),
+                ..BoardPatchInput::default()
+            },
+        });
+        assert!(p_fountain.ui.show_drawer);
+        assert_eq!(p_fountain.ui.shop_window_mode, "fountain");
+
+        // Leaving fountain (> 42s or bought item) auto-collapses when unpinned
+        let p_left = session.apply_command(SessionCommand::UpdateBoard {
+            patch: BoardPatchInput {
+                game_time_seconds: Some(45.0),
+                is_dead: Some(false),
+                owned_item_ids: Some(vec!["3112".to_string()]),
+                ..BoardPatchInput::default()
+            },
+        });
+        assert!(!p_left.ui.show_drawer);
+        assert_eq!(p_left.ui.shop_window_mode, "none");
+
+        // (b) Death transition auto-opens drawer in grayscreen mode
+        let p_dead = session.apply_command(SessionCommand::UpdateBoard {
+            patch: BoardPatchInput {
+                game_time_seconds: Some(240.0),
+                is_dead: Some(true),
+                respawn_timer: Some(18.0),
+                ..BoardPatchInput::default()
+            },
+        });
+        assert!(p_dead.ui.show_drawer);
+        assert_eq!(p_dead.ui.shop_window_mode, "grayscreen");
+
+        // Respawn transition auto-collapses when unpinned
+        let p_respawn = session.apply_command(SessionCommand::UpdateBoard {
+            patch: BoardPatchInput {
+                game_time_seconds: Some(260.0),
+                is_dead: Some(false),
+                respawn_timer: Some(0.0),
+                ..BoardPatchInput::default()
+            },
+        });
+        assert!(!p_respawn.ui.show_drawer);
+        assert_eq!(p_respawn.ui.shop_window_mode, "none");
+
+        // (c) Pinned drawer stays open on respawn
+        session.apply_command(SessionCommand::SetDrawerPinned {
+            pinned: Some(true),
+        });
+        session.apply_command(SessionCommand::UpdateBoard {
+            patch: BoardPatchInput {
+                game_time_seconds: Some(320.0),
+                is_dead: Some(true),
+                ..BoardPatchInput::default()
+            },
+        });
+        let p_pinned_respawn = session.apply_command(SessionCommand::UpdateBoard {
+            patch: BoardPatchInput {
+                game_time_seconds: Some(340.0),
+                is_dead: Some(false),
+                ..BoardPatchInput::default()
+            },
+        });
+        assert!(p_pinned_respawn.ui.show_drawer);
+        assert_eq!(p_pinned_respawn.ui.shop_window_mode, "none");
+    }
+
+    #[test]
+    fn champ_select_updated_auto_selects_hero_ranks_bench_and_clears_on_live_match() {
+        let mut session = make_session();
+        let snap = crate::lcu::ChampSelectRawSnapshot {
+            my_champion_id: 42, // Corki
+            bench_champion_ids: vec![96, 63, 1], // KogMaw, Brand, Annie
+            team_champion_ids: vec![99, 222],
+            phase: "FINALIZATION".to_string(),
+            time_left_sec: 42,
+        };
+
+        let p_cs = session.apply_sensor_event(crate::sensor::GameEvent::ChampSelectUpdated(snap));
+        assert_eq!(p_cs.state.hero_id, "42");
+        assert!(p_cs.ui.show_drawer);
+        let radar = p_cs.champ_select.as_ref().expect("champ_select radar");
+        assert!(radar.active);
+        assert_eq!(radar.time_left_sec, 42);
+        assert_eq!(
+            radar.current_hero.as_ref().map(|h| h.hero_id.as_str()),
+            Some("42")
+        );
+        assert_eq!(radar.bench_heroes.len(), 3);
+        assert!(
+            radar.bench_heroes[0].win_rate >= radar.bench_heroes[1].win_rate
+                && radar.bench_heroes[1].win_rate >= radar.bench_heroes[2].win_rate,
+            "bench heroes must be sorted by win_rate descending"
+        );
+        assert!(
+            radar.bench_heroes[0]
+                .icon_url
+                .starts_with("https://game.gtimg.cn/images/lol/act/img/champion/"),
+            "hero icon must use domestic gtimg CDN"
+        );
+
+        // Live 2999 BoardUpdated clears champ_select
+        let p_live = session.apply_sensor_event(crate::sensor::GameEvent::BoardUpdated {
+            snapshot: crate::sensor::BoardSnapshotPatch {
+                hero_id: Some("42".to_string()),
+                is_dead: false,
+                respawn_timer: 0.0,
+                current_gold: 1400.0,
+                game_time_seconds: 15.0,
+                owned_item_ids: vec![],
+                ally_has_anti_heal: false,
+                enemies: vec![],
+            },
+            is_new_match: true,
+        });
+        assert!(p_live.state.has_live_match);
+        assert!(p_live.champ_select.is_none());
     }
 }

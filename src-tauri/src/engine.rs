@@ -2015,6 +2015,8 @@ impl TacticsEngine {
                 let fallback_meta = AugmentMeta {
                     name: format!("海克斯 #{aug_id}"),
                     rarity: AugmentRarity::Gold,
+                    desc: String::new(),
+                    icon: String::new(),
                 };
                 let aug_meta = db.augments.get(aug_id).unwrap_or(&fallback_meta);
                 let stat = hero_aug_map.and_then(|m| m.get(aug_id));
@@ -2356,6 +2358,8 @@ impl TacticsEngine {
                     matched_track_id,
                     matched_track_name,
                     opgg_mayhem_endorsed,
+                    desc: db.augment_desc(aug_id),
+                    icon_url: db.augment_icon_url(aug_id),
                 }
             })
             .collect();

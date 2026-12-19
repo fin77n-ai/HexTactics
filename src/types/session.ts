@@ -25,6 +25,8 @@ export interface AugmentBrief {
   id: string;
   name: string;
   rarity: AugmentRarity;
+  desc?: string;
+  iconUrl?: string;
 }
 
 export interface ItemBrief {
@@ -66,12 +68,16 @@ export interface OwnedAugmentView {
   id: string;
   name: string;
   rarity: AugmentRarity;
+  desc?: string;
+  iconUrl?: string;
 }
 
 export interface AugmentBadgeView {
   id: string;
   name: string;
   rarity: AugmentRarity;
+  desc?: string;
+  iconUrl?: string;
 }
 
 export interface EnemyHeroInput {
@@ -145,6 +151,8 @@ export interface ScoredCardView {
   tag: CardTag;
   badge: string;
   rationale: string;
+  desc?: string;
+  iconUrl?: string;
 }
 
 export interface CounterAlertView {
@@ -189,6 +197,30 @@ export interface TacticalPlanView {
   shoppingPlan: ShoppingPlanView;
   buildPhaseLabel?: string;
   pivotReforgeHint?: string | null;
+  starterBuilds?: ItemSlotView[][];
+  recommendedBoots?: ItemSlotView[];
+}
+
+export interface ChampSelectHeroEntryView {
+  heroId: string;
+  name: string;
+  title: string;
+  iconUrl: string;
+  winRate: number;
+  pickRate: number;
+  tier: number;
+  isCurrentPick: boolean;
+  deltaVsCurrent: number;
+}
+
+export interface ChampSelectRadarView {
+  active: boolean;
+  phase: string;
+  timeLeftSec: number;
+  currentHero: ChampSelectHeroEntryView | null;
+  benchHeroes: ChampSelectHeroEntryView[];
+  bestSwapHeroId: string | null;
+  swapAdvice: string;
 }
 
 export interface SensorHealthView {
@@ -221,8 +253,10 @@ export interface SessionProjection {
     overlayInteractive: boolean;
     coachTip: string | null;
     byokConfigured?: boolean;
+    shopWindowMode?: 'none' | 'fountain' | 'grayscreen';
   };
   sensors: SensorHealthView;
+  champSelect?: ChampSelectRadarView | null;
 }
 
 export type SessionCommand =

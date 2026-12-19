@@ -7,11 +7,23 @@ use serde::de::DeserializeOwned;
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
+use std::sync::OnceLock;
+
+static EMBEDDED_HERO_ALIASES: OnceLock<HashMap<String, String>> = OnceLock::new();
+
+fn embedded_hero_aliases() -> &'static HashMap<String, String> {
+    EMBEDDED_HERO_ALIASES.get_or_init(|| {
+        let raw = include_str!("../../data/aramhex/hero_aliases.json")
+            .trim_start_matches('\u{feff}');
+        serde_json::from_str(raw).unwrap_or_default()
+    })
+}
 
 pub struct StatsDb {
     pub meta: AramhexMeta,
     pub heroes_all: HashMap<String, HeroStat>,
     pub heroes_top: HashMap<String, HeroStat>,
+    pub hero_aliases: HashMap<String, String>,
     pub augments: HashMap<String, AugmentMeta>,
     pub item_metadata: HashMap<String, ItemMeta>,
     pub item_recipes: HashMap<String, ItemRecipe>,
@@ -62,6 +74,8 @@ impl StatsDb {
             read_json_file(&aramhex_dir.join("heroes.json"))?;
         let heroes_top: HashMap<String, HeroStat> =
             read_json_file(&aramhex_dir.join("bands").join("top").join("heroes.json"))?;
+        let hero_aliases: HashMap<String, String> =
+            read_json_file(&aramhex_dir.join("hero_aliases.json")).unwrap_or_default();
         let augments: HashMap<String, AugmentMeta> =
             read_json_file(&aramhex_dir.join("augments.json"))?;
         let mut item_metadata: HashMap<String, ItemMeta> =
@@ -278,6 +292,7 @@ impl StatsDb {
             meta,
             heroes_all,
             heroes_top,
+            hero_aliases,
             augments,
             item_metadata,
             item_recipes,
@@ -304,16 +319,46 @@ impl StatsDb {
     }
 
     pub fn hero_icon_url(hero_id: &str) -> String {
-        format!(
-            "https://raw.communitydragon.org/latest/plugins/rcp-be-lol-game-data/global/default/v1/champion-icons/{hero_id}.png"
-        )
+        if let Some(alias) = embedded_hero_aliases().get(hero_id) {
+            return format!("https://game.gtimg.cn/images/lol/act/img/champion/{alias}.png");
+        }
+        format!("https://game.gtimg.cn/images/lol/act/img/champion/{hero_id}.png")
+    }
+
+    pub fn hero_icon_url_for(&self, hero_id: &str) -> String {
+        if let Some(alias) = self.hero_aliases.get(hero_id) {
+            return format!("https://game.gtimg.cn/images/lol/act/img/champion/{alias}.png");
+        }
+        Self::hero_icon_url(hero_id)
+    }
+
+    pub fn augment_icon_url(&self, aug_id: &str) -> String {
+        if let Some(meta) = self.augments.get(aug_id) {
+            if !meta.icon.trim().is_empty() {
+                return meta.icon.clone();
+            }
+        }
+        format!("/augments/{aug_id}.png")
+    }
+
+    pub fn augment_desc(&self, aug_id: &str) -> String {
+        self.augments
+            .get(aug_id)
+            .map(|m| m.desc.clone())
+            .unwrap_or_default()
     }
 
     pub fn item_icon_url(&self, item_id: &str) -> String {
-        self.item_metadata
-            .get(item_id)
-            .map(|m| m.icon.clone())
-            .unwrap_or_default()
+        if let Some(meta) = self.item_metadata.get(item_id) {
+            if !meta.icon.trim().is_empty() {
+                return meta.icon.clone();
+            }
+        }
+        if item_id.trim().is_empty() {
+            String::new()
+        } else {
+            format!("https://game.gtimg.cn/images/lol/act/img/item/{item_id}.png")
+        }
     }
 
     pub fn empirical_aug_item_fit(&self, aug_id: &str, item_id: &str) -> f64 {

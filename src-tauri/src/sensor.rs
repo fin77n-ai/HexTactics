@@ -41,6 +41,8 @@ pub enum GameEvent {
         snapshot: BoardSnapshotPatch,
         is_new_match: bool,
     },
+    ChampSelectUpdated(crate::lcu::ChampSelectRawSnapshot),
+    ChampSelectEnded,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

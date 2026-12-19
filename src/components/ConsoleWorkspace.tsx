@@ -1,8 +1,11 @@
 import {
   Activity,
   Camera,
+  Clock,
   Eye,
   FlaskConical,
+  Footprints,
+  Gem,
   Layers,
   LayoutDashboard,
   Lock,
@@ -421,6 +424,27 @@ export function ConsoleWorkspace({
 
               <button
                 type="button"
+                onClick={() =>
+                  onDispatch({
+                    type: 'update_board',
+                    patch: {
+                      isDead: !state.board.isDead,
+                      respawnTimer: !state.board.isDead ? 28 : 0,
+                    },
+                  })
+                }
+                className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 font-semibold transition ${
+                  state.board.isDead
+                    ? 'border-amber-400/70 bg-amber-500/20 text-amber-200'
+                    : 'border-white/15 bg-[#0E1524] text-slate-200 hover:border-amber-400/50'
+                }`}
+              >
+                <Clock className="h-3.5 w-3.5 text-amber-300" />
+                {state.board.isDead ? '结束灰屏模拟' : '模拟灰屏补装'}
+              </button>
+
+              <button
+                type="button"
                 onClick={() => {
                   setDraftOfferIds([]);
                   onDispatch({ type: 'reset_match' });
@@ -625,7 +649,7 @@ export function ConsoleWorkspace({
                     return (
                       <div
                         key={aug.id}
-                        className={`inline-flex items-center overflow-hidden rounded-md border text-[11px] transition ${
+                        className={`hx-aug-tooltip-wrap inline-flex items-center rounded-md border text-[11px] transition ${
                           selected
                             ? 'border-[#0AC8B9] bg-[#0AC8B9]/20 text-white'
                             : 'border-white/10 bg-[#0E1524] text-slate-200 hover:border-[#C8AA6E]/45'
@@ -634,10 +658,20 @@ export function ConsoleWorkspace({
                         <button
                           type="button"
                           onClick={() => toggleDraftAugment(aug.id)}
-                          className="px-2 py-1 font-medium"
-                          title="加入/移出 3~4 牌候选草稿"
+                          className="inline-flex items-center gap-1.5 px-2 py-1 font-medium"
+                          title={aug.desc || '加入/移出 3~4 牌候选草稿'}
                         >
-                          {aug.name}
+                          {aug.iconUrl ? (
+                            <img
+                              src={aug.iconUrl}
+                              alt={aug.name}
+                              loading="lazy"
+                              className="h-4 w-4 rounded object-cover"
+                            />
+                          ) : (
+                            <Gem className="h-3.5 w-3.5 text-[#0AC8B9]" />
+                          )}
+                          <span>{aug.name}</span>
                         </button>
                         <button
                           type="button"
@@ -647,6 +681,12 @@ export function ConsoleWorkspace({
                         >
                           <Plus className="h-3 w-3" />
                         </button>
+                        {aug.desc && (
+                          <div className="hx-aug-tooltip" role="tooltip">
+                            <div className="mb-0.5 font-bold text-[#9DF7F0]">{aug.name}</div>
+                            <div>{aug.desc}</div>
+                          </div>
+                        )}
                       </div>
                     );
                   })}
@@ -672,6 +712,48 @@ export function ConsoleWorkspace({
                   onDismissOffer={() => onDispatch({ type: 'dismiss_offer' })}
                   onSimulateDeal={() => dealRandom(3, false)}
                 />
+
+                {((plan.starterBuilds?.[0]?.length ?? 0) > 0 || (plan.recommendedBoots?.length ?? 0) > 0) && (
+                  <div className="mt-4 grid grid-cols-1 gap-3 border-t border-white/10 pt-3 sm:grid-cols-2">
+                    {(plan.starterBuilds?.[0]?.length ?? 0) > 0 && (
+                      <div className="rounded-xl border border-white/[0.08] bg-[#050810] p-3">
+                        <div className="mb-1.5 text-xs font-bold text-[#9DF7F0]">海斗出门装</div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {plan.starterBuilds![0]!.map((item) => (
+                            <span
+                              key={item.id}
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-[#0E1524] px-2 py-1 text-xs text-slate-200"
+                            >
+                              <img src={item.iconUrl} alt={item.name} className="h-4 w-4 rounded object-cover" />
+                              <span>{item.name}</span>
+                              <span className="font-mono text-[10px] text-[#F0D598]">{item.gold}G</span>
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                    {(plan.recommendedBoots?.length ?? 0) > 0 && (
+                      <div className="rounded-xl border border-white/[0.08] bg-[#050810] p-3">
+                        <div className="mb-1.5 inline-flex items-center gap-1 text-xs font-bold text-[#F0D598]">
+                          <Footprints className="h-3.5 w-3.5 text-[#0AC8B9]" />
+                          本命鞋推荐
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {plan.recommendedBoots!.slice(0, 2).map((boot) => (
+                            <span
+                              key={boot.id}
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-[#F0D598]/25 bg-[#F0D598]/10 px-2 py-1 text-xs text-[#F3EFE6]"
+                            >
+                              <img src={boot.iconUrl} alt={boot.name} className="h-4 w-4 rounded object-cover" />
+                              <span>{boot.name}</span>
+                              <span className="font-mono text-[10px] text-[#F0D598]">{boot.gold}G</span>
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
 
               <div className="w-full shrink-0 lg:w-[396px]">

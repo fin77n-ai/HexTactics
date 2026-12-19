@@ -65,6 +65,10 @@ pub struct HeroStat {
 pub struct AugmentMeta {
     pub name: String,
     pub rarity: AugmentRarity,
+    #[serde(default)]
+    pub desc: String,
+    #[serde(default)]
+    pub icon: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -387,6 +391,10 @@ pub struct EvaluatedCard {
     pub matched_track_id: Option<String>,
     pub matched_track_name: Option<String>,
     pub opgg_mayhem_endorsed: bool,
+    #[serde(default)]
+    pub desc: String,
+    #[serde(default)]
+    pub icon_url: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

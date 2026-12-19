@@ -191,6 +191,32 @@ fn is_ui_chrome_noise(cleaned: &str) -> bool {
     )
 }
 
+/// Detect ARAM Mayhem / Arena Stat Anvil & Stat Shard banners/options so OCR & tracker
+/// silently ignore them without emitting bogus `CardOffer` or `OfferDismissed` events.
+pub fn is_stat_shard_banner_or_option(raw: &str) -> bool {
+    let cleaned = clean_ocr_text(raw);
+    if cleaned.is_empty() {
+        return false;
+    }
+    const STAT_SHARD_TOKENS: &[&str] = &[
+        "属性锻造",
+        "锻体",
+        "属性碎片",
+        "锻造器",
+        "适应之力",
+        "技能急速",
+        "基础生命值",
+        "护甲与魔抗",
+        "法术穿透",
+        "穿甲",
+        "攻击速度",
+        "暴击几率",
+        "移动速度",
+        "治疗和护盾强度",
+    ];
+    STAT_SHARD_TOKENS.iter().any(|tok| cleaned.contains(tok))
+}
+
 pub(crate) fn match_augment(
     ocr_clean: &str,
     detected_tier: Option<AugmentRarity>,
@@ -198,6 +224,9 @@ pub(crate) fn match_augment(
 ) -> Option<(String, String, f64)> {
     let ocr_char_len = ocr_clean.chars().count();
     if ocr_char_len == 0 || ocr_char_len > 64 || dict.is_empty() || is_ui_chrome_noise(ocr_clean) {
+        return None;
+    }
+    if is_stat_shard_banner_or_option(ocr_clean) && !dict.iter().any(|e| e.name == ocr_clean) {
         return None;
     }
     let bang_ocr = ocr_clean.chars().filter(|c| *c == '\u{FF01}').count() as isize;
@@ -782,5 +811,38 @@ mod tests {
                 .unwrap_or_else(|| panic!("expected `{raw}` to match `{expected_id}`"));
             assert_eq!(matched.0, expected_id);
         }
+    }
+
+    #[test]
+    fn ocr_silently_filters_stat_anvil_and_stat_shard_options() {
+        let dict = sample_dict();
+        for stat_text in [
+            "属性锻造",
+            "锻体",
+            "属性碎片",
+            "锻造器",
+            "适应之力 +25",
+            "技能急速 +15",
+            "基础生命值",
+            "护甲与魔抗",
+            "法术穿透",
+            "穿甲",
+            "攻击速度 +20%",
+            "暴击几率",
+            "移动速度",
+            "治疗和护盾强度",
+        ] {
+            assert!(
+                is_stat_shard_banner_or_option(stat_text),
+                "`{stat_text}` must be detected as stat shard"
+            );
+            let clean = clean_ocr_text(stat_text);
+            assert!(
+                match_augment(&clean, None, &dict).is_none(),
+                "stat shard `{stat_text}` must return None from match_augment"
+            );
+        }
+        assert!(!is_stat_shard_banner_or_option("罪恶快感！"));
+        assert!(!is_stat_shard_banner_or_option("升级：风暴狂涌"));
     }
 }

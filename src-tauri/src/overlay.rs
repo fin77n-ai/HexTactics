@@ -337,6 +337,32 @@ pub fn find_target_game_window() -> Option<WindowPhysBounds> {
     None
 }
 
+/// Restore foreground focus to League of Legends immediately after an overlay click
+/// so right-click kiting & QWER hotkeys work with 0ms delay.
+#[cfg(windows)]
+pub fn restore_game_focus() {
+    use windows::core::{w, PCWSTR};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        FindWindowW, IsWindowVisible, SetForegroundWindow,
+    };
+
+    unsafe {
+        let candidates = [
+            FindWindowW(w!("RiotWindowClass"), PCWSTR::null()).ok(),
+            FindWindowW(PCWSTR::null(), w!("League of Legends (TM) Client")).ok(),
+        ];
+        for hwnd in candidates.into_iter().flatten() {
+            if !hwnd.0.is_null() && IsWindowVisible(hwnd).as_bool() {
+                let _ = SetForegroundWindow(hwnd);
+                return;
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn restore_game_focus() {}
+
 /// Pure read-only `GetForegroundWindow()` check for zero-hook `Alt+Tab` auto-hide.
 #[cfg(windows)]
 pub fn inspect_foreground_state(own_hwnds: &[isize]) -> (ForegroundTarget, Option<WindowPhysBounds>) {
@@ -439,10 +465,8 @@ pub fn sync_overlay_windows_v2(
                     cache.last_hud_rect = Some(rect);
                 }
             }
-            let want_hud_interactive = interactive
-                && hud_rect
-                    .map(|rect| is_cursor_inside_rect(rect, 24))
-                    .unwrap_or(false);
+            // cards-hud is a zero-occlusion card-top strip and stays 100% click-through (WS_EX_TRANSPARENT)
+            let want_hud_interactive = false;
             if !cache.hud_visible {
                 let _ = set_overlay_interactive(&hud_win, want_hud_interactive);
                 show_window_no_activate(&hud_win);
