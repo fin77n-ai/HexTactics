@@ -68,6 +68,12 @@ export interface OwnedAugmentView {
   rarity: AugmentRarity;
 }
 
+export interface AugmentBadgeView {
+  id: string;
+  name: string;
+  rarity: AugmentRarity;
+}
+
 export interface EnemyHeroInput {
   championName: string;
   kills: number;
@@ -94,6 +100,7 @@ export interface BoardView {
   allyHasAntiHeal: boolean;
   enemies: EnemyHeroInput[];
   enemyMeleeOverride: number | null;
+  enemyThreatTags?: string[];
 }
 
 export interface RoiDiagnosticResult {
@@ -111,6 +118,7 @@ export interface TrackSummaryView {
   affinityScore: number;
   liveReason: string;
   coreItemPreviews: ItemSlotView[];
+  targetAugments?: AugmentBadgeView[];
 }
 
 export interface HeartsteelAdviceView {
@@ -179,6 +187,8 @@ export interface TacticalPlanView {
   heartsteelAdvice: HeartsteelAdviceView;
   lateGameDecayWarning: string | null;
   shoppingPlan: ShoppingPlanView;
+  buildPhaseLabel?: string;
+  pivotReforgeHint?: string | null;
 }
 
 export interface SensorHealthView {
@@ -233,6 +243,7 @@ export type SessionCommand =
   | { type: 'set_overlay_interactive'; interactive?: boolean }
   | { type: 'toggle_owned_item'; itemId: string }
   | { type: 'set_enemy_melee_count'; count: number | null }
+  | { type: 'toggle_threat_tag'; tag: string }
   | { type: 'dismiss_offer' }
   | { type: 'trigger_rescan' }
   | { type: 'reset_match' };

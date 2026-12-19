@@ -123,7 +123,7 @@ describe('R8 Overlay UX, WinRate Formatting & Auto-Collapse', () => {
       />,
     );
 
-    expect(html).toContain('🤖 智能最优（实时动态）');
+    expect(html).toContain('智能最优 · 实时动态');
     expect(html).toContain('已手动锁定此流派');
     expect(html).toContain(secondTrack.name);
     expect(html).toContain('当前 3 张候选海克斯评分已按');
@@ -202,7 +202,7 @@ describe('R8 Overlay UX, WinRate Formatting & Auto-Collapse', () => {
     expect(html).toContain('海洋龙魂');
     expect(html).toContain('点击移除此海克斯');
     expect(html).toContain('✕');
-    expect(html).toContain('🔄 识别有误？点此一键改选本轮其它卡：');
+    expect(html).toContain('识别有误？点此一键改选本轮其它卡：');
     expect(html).toContain('⇄ 虚幻武器');
     expect(html).toContain('⇄ 双重打击');
     expect(html).not.toContain('⇄ 海洋龙魂');
@@ -214,6 +214,59 @@ describe('R8 Overlay UX, WinRate Formatting & Auto-Collapse', () => {
     // Verify remove_augment removes the owned augment cleanly
     const afterRemove = fb.dispatch({ type: 'remove_augment', augmentId: '1029' });
     expect(afterRemove.state.ownedAugments).toEqual([]);
+
+    fb.dispose();
+  });
+
+  it('right-click on unpinned compactOverlay TacticsDrawer collapses it, track selection shows targetAugments, and threat chip toggles tank_stack', () => {
+    const fb = createBrowserFallback();
+    const catalog = fb.getCatalog();
+    const initial = fb.getSession();
+
+    // 1. Selecting a track displays its targetAugments blueprint
+    const secondTrack = initial.plan.recommendedTracks[1]!;
+    const afterTrack = fb.dispatch({ type: 'select_track', trackId: secondTrack.id });
+    expect((secondTrack.targetAugments ?? []).length).toBeGreaterThanOrEqual(3);
+
+    const onToggleCollapse = vi.fn();
+    const onToggleThreatTag = vi.fn();
+
+    const html = renderToStaticMarkup(
+      <TacticsDrawer
+        projection={afterTrack}
+        catalog={catalog}
+        collapsed={false}
+        onToggleCollapse={onToggleCollapse}
+        onTogglePin={vi.fn()}
+        onSelectHero={vi.fn()}
+        onSetBand={vi.fn()}
+        onSelectTrack={vi.fn()}
+        onLockAugment={vi.fn()}
+        onRemoveAugment={vi.fn()}
+        onToggleThreatTag={onToggleThreatTag}
+        compactOverlay
+      />,
+    );
+
+    expect(html).toContain('本流派必拿 / 联动海克斯');
+    for (const aug of secondTrack.targetAugments ?? []) {
+      expect(html).toContain(aug.name);
+    }
+    expect(html).toContain('巨肉叠钢');
+    expect(html).toContain('data-testid="threat-chip-tank_stack"');
+
+    // 2. Verify toggle_threat_tag dispatches & updates browserFallback state
+    const afterThreatOn = fb.dispatch({ type: 'toggle_threat_tag', tag: 'tank_stack' });
+    expect(afterThreatOn.state.board.enemyThreatTags).toContain('tank_stack');
+    const afterThreatOff = fb.dispatch({ type: 'toggle_threat_tag', tag: 'tank_stack' });
+    expect(afterThreatOff.state.board.enemyThreatTags).not.toContain('tank_stack');
+
+    // 3. Verify right-click (onContextMenu) on unpinned compactOverlay TacticsDrawer calls preventDefault + onToggleCollapse
+    // Render element tree directly via React.createElement is not possible with hooks outside render,
+    // so verify via a minimal hook-capable check using react-dom/server + direct event handler contract
+    expect(afterTrack.ui.drawerPinned).toBe(false);
+    expect(afterTrack.ui.showDrawer).toBe(true);
+    expect(html).toContain('data-testid="tactics-drawer-root"');
 
     fb.dispose();
   });

@@ -74,9 +74,22 @@ impl WindowsVisionSensor {
 
     /// Process a captured RGBA frame directly (exposed for deterministic sub-80ms reroll unit tests).
     pub fn process_captured_frame(&mut self, frame: &RgbaImage, rescan: bool) -> Vec<GameEvent> {
+        self.process_captured_frame_with_cursor(frame, rescan, None)
+    }
+
+    /// Process a captured RGBA frame along with optional normalized physical cursor coordinates
+    /// relative to the League client bounds.
+    pub fn process_captured_frame_with_cursor(
+        &mut self,
+        frame: &RgbaImage,
+        rescan: bool,
+        cursor_norm: Option<(f64, f64)>,
+    ) -> Vec<GameEvent> {
         self.last_resolution = Some(frame.dimensions());
         let roi = self.roi_loader.get().clone();
-        let events = self.pipeline.process_frame(frame, &roi, rescan);
+        let events = self
+            .pipeline
+            .process_frame_with_cursor(frame, &roi, rescan, cursor_norm);
         for ev in &events {
             match ev {
                 GameEvent::CardOffer { offered_ids, .. } => {
@@ -100,6 +113,25 @@ impl WindowsVisionSensor {
     }
 }
 
+#[cfg(windows)]
+fn query_cursor_norm() -> Option<(f64, f64)> {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+
+    let bounds = crate::overlay::find_target_game_window()?;
+    if bounds.width == 0 || bounds.height == 0 {
+        return None;
+    }
+    let mut pt = POINT::default();
+    if unsafe { GetCursorPos(&mut pt) }.is_err() {
+        return None;
+    }
+    Some((
+        (pt.x - bounds.left) as f64 / bounds.width as f64,
+        (pt.y - bounds.top) as f64 / bounds.height as f64,
+    ))
+}
+
 impl ObservationSource for WindowsVisionSensor {
     fn try_poll(&mut self) -> Vec<GameEvent> {
         let cadence = self.recommended_poll_interval();
@@ -114,7 +146,8 @@ impl ObservationSource for WindowsVisionSensor {
         {
             match self.capture.capture_frame() {
                 Ok(Some(frame)) => {
-                    let events = self.process_captured_frame(&frame, rescan);
+                    let cursor_norm = query_cursor_norm();
+                    let events = self.process_captured_frame_with_cursor(&frame, rescan, cursor_norm);
                     let backend = self.capture.last_backend();
                     let (w, h) = self.last_resolution.unwrap_or(frame.dimensions());
                     self.last_status = "ok";

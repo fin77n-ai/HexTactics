@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EnemySnapshotDto {
     #[serde(rename = "championName")]
     pub champion_name: String,
@@ -8,7 +8,7 @@ pub struct EnemySnapshotDto {
     pub items: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BoardSnapshotPatch {
     #[serde(rename = "heroId", skip_serializing_if = "Option::is_none")]
     pub hero_id: Option<String>,
@@ -27,7 +27,7 @@ pub struct BoardSnapshotPatch {
     pub enemies: Vec<EnemySnapshotDto>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum GameEvent {
     CardOffer {
         offered_ids: Vec<String>,

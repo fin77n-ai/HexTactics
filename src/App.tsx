@@ -19,6 +19,12 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    const killContextMenu = (e: MouseEvent) => e.preventDefault();
+    window.addEventListener('contextmenu', killContextMenu, { capture: true });
+    return () => window.removeEventListener('contextmenu', killContextMenu, { capture: true });
+  }, []);
+
+  useEffect(() => {
     const client = createSessionClient();
     clientRef.current = client;
     let active = true;
@@ -90,8 +96,8 @@ export function App() {
       <div
         className={
           projection.ui.showDrawer
-            ? 'w-[416px] bg-transparent p-0.5'
-            : 'w-[292px] overflow-hidden bg-transparent p-0.5'
+            ? 'w-[396px] bg-transparent p-0.5'
+            : 'w-[236px] overflow-hidden bg-transparent p-0.5'
         }
       >
         <TacticsDrawer
@@ -111,6 +117,7 @@ export function App() {
           onReplaceLastAugment={(augmentId) => dispatch({ type: 'replace_last_augment', augmentId })}
           onToggleOwnedItem={(itemId) => dispatch({ type: 'toggle_owned_item', itemId })}
           onSetEnemyMeleeCount={(count) => dispatch({ type: 'set_enemy_melee_count', count })}
+          onToggleThreatTag={(tag) => dispatch({ type: 'toggle_threat_tag', tag })}
           onToggleInteractive={() => dispatch({ type: 'set_overlay_interactive' })}
           uiScale={uiScale}
           onCycleUiScale={cycleUiScale}

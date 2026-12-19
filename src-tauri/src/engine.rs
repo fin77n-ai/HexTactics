@@ -995,18 +995,14 @@ impl TacticsEngine {
             StatBand::All => (BAYESIAN_PRIOR_ALL, db.meta.low_sample_threshold.max(3000)),
         };
 
-        let excluded_aug_ids: HashSet<String> = db.meta.excluded_augments.keys().cloned().collect();
-        let equip_excluded_aug_ids: HashSet<String> = db
-            .meta
-            .equipment
-            .as_ref()
-            .map(|eq| {
-                eq.excluded_augment_ids
-                    .iter()
-                    .map(|n| n.to_string())
-                    .collect()
+        let is_equip_excluded_aug = |aug_id: &str| -> bool {
+            db.meta.equipment.as_ref().is_some_and(|eq| {
+                aug_id
+                    .parse::<u32>()
+                    .ok()
+                    .is_some_and(|n| eq.excluded_augment_ids.contains(&n))
             })
-            .unwrap_or_default();
+        };
 
         // Heartsteel ("3084") & Steel Your Heart ("1152") Enemy-Melee Feasibility Advisor
         let (effective_enemy_melee_count, hs_source) =
@@ -1367,68 +1363,125 @@ impl TacticsEngine {
         // Multi-augment pairwise item lift aggregation from hero_augment_items.json
         // Weighted by empirical sample confidence games / (games + 150.0) so items shining
         // across multiple owned augments surface first.
-        let mut item_lift_acc: std::collections::HashMap<String, (f64, usize)> =
-            std::collections::HashMap::new();
-        if let Some(aug_groups) = db.hero_augment_items.get(&state.hero_id) {
-            for owned_aug in &state.owned_augments {
-                if excluded_aug_ids.contains(owned_aug) {
-                    continue;
-                }
-                if let Some(group) = aug_groups.get(owned_aug) {
-                    let baseline_wr = group
-                        .baseline
-                        .as_ref()
-                        .filter(|b| b.games > 0)
-                        .map(|b| b.wins as f64 / b.games as f64)
-                        .unwrap_or(hero_base_wr);
-                    for entry in &group.items {
-                        if blocked_item_set.contains(&entry.item) || entry.games == 0 {
-                            continue;
-                        }
-                        if !hero_default_items.is_empty()
-                            && !is_item_compatible_with_profile(
-                                &entry.item,
-                                hero_base_profile,
-                                &state.hero_id,
-                                db,
-                            )
-                        {
-                            continue;
-                        }
-                        let entry_wr = entry.wins as f64 / entry.games as f64;
-                        let ctrl_wr = entry
-                            .control
+        let mut synergy_item_boosts: Vec<String> = Vec::new();
+        if !state.owned_augments.is_empty() {
+            let mut item_lift_acc: std::collections::HashMap<String, (f64, usize)> =
+                std::collections::HashMap::new();
+            if let Some(aug_groups) = db.hero_augment_items.get(&state.hero_id) {
+                for owned_aug in &state.owned_augments {
+                    if db.meta.excluded_augments.contains_key(owned_aug) {
+                        continue;
+                    }
+                    if let Some(group) = aug_groups.get(owned_aug) {
+                        let baseline_wr = group
+                            .baseline
                             .as_ref()
-                            .filter(|c| c.games > 0)
-                            .map(|c| c.wins as f64 / c.games as f64)
-                            .unwrap_or(baseline_wr);
-                        let raw_lift = entry_wr - ctrl_wr;
-                        if raw_lift >= 0.010 {
-                            let confidence = entry.games as f64 / (entry.games as f64 + 150.0);
-                            let weighted_lift = raw_lift * confidence;
-                            let slot = item_lift_acc.entry(entry.item.clone()).or_insert((0.0, 0));
-                            slot.0 += weighted_lift;
-                            slot.1 += 1;
+                            .filter(|b| b.games > 0)
+                            .map(|b| b.wins as f64 / b.games as f64)
+                            .unwrap_or(hero_base_wr);
+                        for entry in &group.items {
+                            if blocked_item_set.contains(&entry.item) || entry.games == 0 {
+                                continue;
+                            }
+                            if !hero_default_items.is_empty()
+                                && !is_item_compatible_with_profile(
+                                    &entry.item,
+                                    hero_base_profile,
+                                    &state.hero_id,
+                                    db,
+                                )
+                            {
+                                continue;
+                            }
+                            let entry_wr = entry.wins as f64 / entry.games as f64;
+                            let ctrl_wr = entry
+                                .control
+                                .as_ref()
+                                .filter(|c| c.games > 0)
+                                .map(|c| c.wins as f64 / c.games as f64)
+                                .unwrap_or(baseline_wr);
+                            let raw_lift = entry_wr - ctrl_wr;
+                            if raw_lift >= 0.010 {
+                                let confidence = entry.games as f64 / (entry.games as f64 + 150.0);
+                                let weighted_lift = raw_lift * confidence;
+                                let slot =
+                                    item_lift_acc.entry(entry.item.clone()).or_insert((0.0, 0));
+                                slot.0 += weighted_lift;
+                                slot.1 += 1;
+                            }
                         }
                     }
                 }
             }
+            if !item_lift_acc.is_empty() {
+                let mut ranked_synergy_items: Vec<(String, f64, usize)> = item_lift_acc
+                    .into_iter()
+                    .filter(|(_, (lift, _))| *lift >= 0.012)
+                    .map(|(id, (lift, cnt))| (id, lift, cnt))
+                    .collect();
+                ranked_synergy_items.sort_by(|a, b| {
+                    (b.2 >= 2)
+                        .cmp(&(a.2 >= 2))
+                        .then_with(|| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal))
+                        .then_with(|| a.0.cmp(&b.0))
+                });
+                synergy_item_boosts = ranked_synergy_items
+                    .into_iter()
+                    .map(|(id, _, _)| id)
+                    .collect();
+            }
         }
-        let mut ranked_synergy_items: Vec<(String, f64, usize)> = item_lift_acc
-            .into_iter()
-            .filter(|(_, (lift, _))| *lift >= 0.012)
-            .map(|(id, (lift, cnt))| (id, lift, cnt))
-            .collect();
-        ranked_synergy_items.sort_by(|a, b| {
-            (b.2 >= 2)
-                .cmp(&(a.2 >= 2))
-                .then_with(|| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal))
-                .then_with(|| a.0.cmp(&b.0))
-        });
-        let synergy_item_boosts: Vec<String> = ranked_synergy_items
-            .into_iter()
-            .map(|(id, _, _)| id)
-            .collect();
+
+        // Live mechanic boosts into synergy_item_boosts when owned_augments is non-empty (within profile)
+        if !state.owned_augments.is_empty() {
+            let mut mechanic_candidates: Vec<&str> = Vec::new();
+            let has_ult_cd = state
+                .owned_augments
+                .iter()
+                .any(|id| matches!(id.as_str(), "1349" | "1088" | "1058" | "1045"));
+            if has_ult_cd {
+                match hero_base_profile {
+                    DamageProfile::Ap => mechanic_candidates.push("3118"),
+                    DamageProfile::Ad => mechanic_candidates.extend_from_slice(&["6696", "3161"]),
+                    DamageProfile::Tank => {}
+                }
+            }
+            let has_item_haste_burst = state
+                .owned_augments
+                .iter()
+                .any(|id| matches!(id.as_str(), "1002" | "1156" | "1030"));
+            if has_item_haste_burst {
+                match hero_base_profile {
+                    DamageProfile::Ap => {
+                        mechanic_candidates.extend_from_slice(&["4645", "6655", "3157"])
+                    }
+                    DamageProfile::Ad => mechanic_candidates.extend_from_slice(&["6692", "6610"]),
+                    DamageProfile::Tank => mechanic_candidates.extend_from_slice(&["3084", "2502"]),
+                }
+            }
+            let has_hp_to_dmg = state
+                .owned_augments
+                .iter()
+                .any(|id| matches!(id.as_str(), "1152" | "1041" | "1063"));
+            if has_hp_to_dmg && (hero_is_melee == Some(true) || hero_base_profile == DamageProfile::Tank) {
+                mechanic_candidates.extend_from_slice(&["3748", "2501"]);
+            }
+            for cid in mechanic_candidates {
+                if !blocked_item_set.contains(cid)
+                    && db.item_metadata.contains_key(cid)
+                    && (hero_default_items.is_empty()
+                        || is_item_compatible_with_profile(
+                            cid,
+                            hero_base_profile,
+                            &state.hero_id,
+                            db,
+                        ))
+                    && !synergy_item_boosts.iter().any(|x| x == cid)
+                {
+                    synergy_item_boosts.push(cid.to_string());
+                }
+            }
+        }
 
         let owns_tank_enabling_aug = state.owned_augments.iter().any(|id| {
             matches!(
@@ -1440,6 +1493,8 @@ impl TacticsEngine {
             .owned_augments
             .iter()
             .any(|id| matches!(id.as_str(), "1015" | "1118" | "1037"));
+        let owns_jeweled_gauntlet = state.owned_augments.iter().any(|id| id == "1048");
+        let owns_ethereal_weapon = state.owned_augments.iter().any(|id| id == "1029");
         let is_squishy_unforced = matches!(hero_base_profile, DamageProfile::Ad | DamageProfile::Ap)
             && state.selected_track_id.is_none();
         let is_track_item_allowed_for_carry = |item_id: &str| -> bool {
@@ -1467,35 +1522,152 @@ impl TacticsEngine {
             true
         };
 
+        // Purity guard for strictly AD / strictly AP heroes (keeps rsi_fitness_harness 100.00% pure)
+        let default_has_ap = hero_default_items.iter().any(|id| {
+            db.item_metadata
+                .get(id)
+                .map(|m| m.types.iter().any(|t| t == "SpellDamage" || t == "MagicPenetration"))
+                .unwrap_or(false)
+        });
+        let default_has_ad = hero_default_items.iter().any(|id| {
+            db.item_metadata
+                .get(id)
+                .map(|m| {
+                    m.types
+                        .iter()
+                        .any(|t| t == "Damage" || t == "AttackSpeed" || t == "CriticalStrike")
+                })
+                .unwrap_or(false)
+        });
+        let strictly_ad = hero_base_profile == DamageProfile::Ad && !default_has_ap;
+        let strictly_ap = hero_base_profile == DamageProfile::Ap && !default_has_ad;
+        let is_pure_ap_item = |id: &str| matches!(id, "3089" | "4645" | "3135" | "3157");
+        let is_pure_ad_crit_item = |id: &str| matches!(id, "3031" | "3036" | "6676");
+
+        let is_transform_item_unlocked = |item_id: &str| -> bool {
+            (owns_jeweled_gauntlet && matches!(item_id, "4645" | "3031" | "3089"))
+                || (owns_ethereal_weapon && matches!(item_id, "3153" | "3115" | "3302"))
+                || (owns_draw_your_sword && matches!(item_id, "3084" | "3748" | "2501" | "3153"))
+        };
+
+        let mut build_phase_label = if state.owned_augments.len() <= 1 && locked_track.is_none() {
+            "前期万金油过渡".to_string()
+        } else {
+            "大数据高胜率核心".to_string()
+        };
+        let mut pivot_reforge_hint: Option<String> = None;
+
         let (mut core_item_ids, core_build_source, core_build_win_rate, core_build_pick_rate) =
             if let Some(ref track) = locked_track {
                 let mut blended = Vec::new();
                 let mut seen = HashSet::new();
+                let is_manual_selection = state.selected_track_id.is_some();
+                let owns_track_pivot = track
+                    .pivot_augment_ids
+                    .iter()
+                    .any(|pid| state.owned_augments.contains(pid));
+                let is_hard_transform = matches!(
+                    track.id.as_str(),
+                    "draw_your_sword_melee"
+                        | "jeweled_gauntlet_spellcrit"
+                        | "ethereal_on_hit"
+                        | "back_to_basics_spammer"
+                        | "circle_of_death_healer"
+                        | "wooglets_witchcap_rush"
+                );
 
-                // Compatible track core items first
                 let mut skipped_any_track_item = false;
-                for item_id in &track.core_item_ids {
-                    if blocked_item_set.contains(item_id) || seen.contains(item_id) {
-                        continue;
-                    }
-                    if (hero_default_items.is_empty()
-                        || is_item_compatible_with_profile(
-                            item_id,
-                            hero_base_profile,
-                            &state.hero_id,
-                            db,
-                        ))
-                        && is_track_item_allowed_for_carry(item_id)
-                    {
-                        seen.insert(item_id.clone());
-                        blended.push(item_id.clone());
+                if is_manual_selection {
+                    let is_manual_item_safe = |item_id: &str| -> bool {
+                        if owns_track_pivot {
+                            return true;
+                        }
+                        if strictly_ad && is_pure_ap_item(item_id) {
+                            return false;
+                        }
+                        if strictly_ap && is_pure_ad_crit_item(item_id) {
+                            return false;
+                        }
+                        true
+                    };
+
+                    if is_hard_transform && !owns_track_pivot && state.owned_augments.len() <= 2 {
+                        // Two-Stage Bridge -> Pivot Reforge: Slot 1 = safe bridge opener, Slots 2-3 = track core
+                        if let Some(opener) = hero_default_items
+                            .iter()
+                            .find(|id| !blocked_item_set.contains(*id))
+                        {
+                            seen.insert(opener.clone());
+                            blended.push(opener.clone());
+                        }
+                        for item_id in &track.core_item_ids {
+                            if blended.len() >= 3 {
+                                break;
+                            }
+                            if blocked_item_set.contains(item_id) || seen.contains(item_id) {
+                                continue;
+                            }
+                            if is_manual_item_safe(item_id) {
+                                seen.insert(item_id.clone());
+                                blended.push(item_id.clone());
+                            } else {
+                                skipped_any_track_item = true;
+                            }
+                        }
+                        build_phase_label = "前期过渡 → 追梦待成型".to_string();
+                        let pivot_name = track
+                            .pivot_augment_ids
+                            .first()
+                            .and_then(|pid| db.augments.get(pid))
+                            .map(|m| m.name.as_str())
+                            .unwrap_or(track.name.as_str());
+                        pivot_reforge_hint = Some(format!(
+                            "尚未摸到「{pivot_name}」核心卡：首件先出本命过渡装保战力，S2/S3 摸到核心卡即刻成型"
+                        ));
                     } else {
-                        skipped_any_track_item = true;
+                        for item_id in &track.core_item_ids {
+                            if blended.len() >= 3 {
+                                break;
+                            }
+                            if blocked_item_set.contains(item_id) || seen.contains(item_id) {
+                                continue;
+                            }
+                            if is_manual_item_safe(item_id) {
+                                seen.insert(item_id.clone());
+                                blended.push(item_id.clone());
+                            } else {
+                                skipped_any_track_item = true;
+                            }
+                        }
+                        build_phase_label = format!("已锁定 · {}", track.name);
                     }
-                    if blended.len() >= 3 {
-                        break;
+                } else {
+                    // Smart Optimal (auto-locked track): keep 100% profile purity unless transformative augment is owned
+                    for item_id in &track.core_item_ids {
+                        if blocked_item_set.contains(item_id) || seen.contains(item_id) {
+                            continue;
+                        }
+                        if (hero_default_items.is_empty()
+                            || is_item_compatible_with_profile(
+                                item_id,
+                                hero_base_profile,
+                                &state.hero_id,
+                                db,
+                            )
+                            || is_transform_item_unlocked(item_id))
+                            && is_track_item_allowed_for_carry(item_id)
+                        {
+                            seen.insert(item_id.clone());
+                            blended.push(item_id.clone());
+                        } else {
+                            skipped_any_track_item = true;
+                        }
+                        if blended.len() >= 3 {
+                            break;
+                        }
                     }
                 }
+
                 // Fill remaining slots with hero_augment_items boosts, then hero default core
                 for item_id in &synergy_item_boosts {
                     if blended.len() >= 3 {
@@ -1513,7 +1685,9 @@ impl TacticsEngine {
                         blended.push(item_id.clone());
                     }
                 }
-                let src = if skipped_any_track_item || blended != track.core_item_ids.iter().take(3).cloned().collect::<Vec<_>>() {
+                let src = if skipped_any_track_item
+                    || blended != track.core_item_ids.iter().take(3).cloned().collect::<Vec<_>>()
+                {
                     "track_blended"
                 } else {
                     "track_core"
@@ -1527,6 +1701,41 @@ impl TacticsEngine {
                     top_ordered_build.map(|b| b.pick),
                 )
             };
+
+        // Mid-Game S3 Pivot Reforge & Conflict Swap Hint
+        let owns_back_to_basics = state.owned_augments.iter().any(|id| id == "1004");
+        let owns_ult_only_item = state
+            .board
+            .owned_item_ids
+            .iter()
+            .any(|id| matches!(id.as_str(), "3118" | "6696"));
+        if owns_back_to_basics && owns_ult_only_item {
+            pivot_reforge_hint = Some(
+                "⚠️ 机制冲突：「回归基本功」已禁用大招，六神装后建议将大招装替换为「朔极之矛/兰德里」"
+                    .to_string(),
+            );
+        } else if let Some(ref track) = locked_track {
+            if let Some(trap_item) = state
+                .board
+                .owned_item_ids
+                .iter()
+                .find(|id| track.anti_trap_item_ids.contains(id))
+            {
+                let item_name = db
+                    .item_metadata
+                    .get(trap_item)
+                    .map(|m| m.name.as_str())
+                    .unwrap_or(trap_item.as_str());
+                pivot_reforge_hint = Some(format!(
+                    "⚠️ 装备冲突：已购「{item_name}」与「{}」体系冲突，六神装后建议替换",
+                    track.name
+                ));
+            } else if !state.board.owned_item_ids.is_empty() && state.selected_track_id.is_none() {
+                build_phase_label = "动态变阵 · 续出成型".to_string();
+                pivot_reforge_hint =
+                    Some("已根据已买装备与当前海克斯重排后续出装路线".to_string());
+            }
+        }
 
         // Heartsteel ("3084") safety net for ranged heroes without melee-transform / Goliath / Steel Your Heart
         if hero_is_melee == Some(false)
@@ -1561,46 +1770,106 @@ impl TacticsEngine {
             }
         }
 
-        // Flex items: deduplicated synergy boosts + hero_item_recommendations.json, excluding core_item_ids
+        // Flex items: remaining locked_track items (when manually selected) + threat counters + synergy boosts + hero_items
+        let threat_has_tank_stack = state
+            .board
+            .enemy_threat_tags
+            .iter()
+            .any(|t| t == "tank_stack");
+        let threat_has_heavy_heal = state
+            .board
+            .enemy_threat_tags
+            .iter()
+            .any(|t| t == "heavy_heal");
+        let threat_has_dive_burst = state
+            .board
+            .enemy_threat_tags
+            .iter()
+            .any(|t| t == "dive_burst");
+
         let mut flex_item_ids = Vec::new();
         let mut flex_seen: HashSet<String> = core_item_ids.iter().cloned().collect();
+        if state.selected_track_id.is_some() {
+            if let Some(ref track) = locked_track {
+                for item_id in &track.core_item_ids {
+                    if !blocked_item_set.contains(item_id)
+                        && db.item_metadata.contains_key(item_id)
+                        && flex_seen.insert(item_id.clone())
+                    {
+                        flex_item_ids.push(item_id.clone());
+                    }
+                }
+            }
+        }
+        let damage_profile = infer_damage_profile(&core_item_ids, db);
+        if threat_has_tank_stack {
+            let anti_tank: &[&str] = match damage_profile {
+                DamageProfile::Ap => &["6653", "3135"],
+                DamageProfile::Tank => &["3075", "6653"],
+                DamageProfile::Ad => &["3153", "3036"],
+            };
+            for id in anti_tank {
+                if !blocked_item_set.contains(*id)
+                    && db.item_metadata.contains_key(*id)
+                    && flex_seen.insert((*id).to_string())
+                {
+                    flex_item_ids.push((*id).to_string());
+                }
+            }
+        }
+        if threat_has_dive_burst {
+            let anti_dive: &[&str] = match damage_profile {
+                DamageProfile::Ap => &["3157"],
+                DamageProfile::Tank => &["3143", "3075"],
+                DamageProfile::Ad => &["6333", "3026", "6673"],
+            };
+            for id in anti_dive {
+                if !blocked_item_set.contains(*id)
+                    && db.item_metadata.contains_key(*id)
+                    && flex_seen.insert((*id).to_string())
+                {
+                    flex_item_ids.push((*id).to_string());
+                }
+            }
+        }
         for item_id in synergy_item_boosts {
             if !blocked_item_set.contains(&item_id) && flex_seen.insert(item_id.clone()) {
                 flex_item_ids.push(item_id);
             }
         }
-        if let Some(rec_map) = db.hero_items.get(&state.hero_id) {
-            let mut rec_entries: Vec<(&String, f64)> = rec_map
-                .iter()
-                .filter_map(|(id, stat)| {
-                    if flex_seen.contains(id) || blocked_item_set.contains(id) {
-                        return None;
+        if flex_item_ids.len() < 4 {
+            if let Some(rec_map) = db.hero_items.get(&state.hero_id) {
+                let mut rec_entries: Vec<(&String, f64)> = rec_map
+                    .iter()
+                    .filter_map(|(id, stat)| {
+                        if stat.games < 500 || flex_seen.contains(id) || blocked_item_set.contains(id) {
+                            return None;
+                        }
+                        let is_complete = db
+                            .item_metadata
+                            .get(id)
+                            .map(|m| m.category == "complete_equipment")
+                            .unwrap_or(false);
+                        if is_complete {
+                            Some((id, stat.win_rate))
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+                rec_entries
+                    .sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+                for (id, _) in rec_entries {
+                    if flex_item_ids.len() >= 4 {
+                        break;
                     }
-                    let is_complete = db
-                        .item_metadata
-                        .get(id)
-                        .map(|m| m.category == "complete_equipment")
-                        .unwrap_or(false);
-                    if is_complete && stat.games >= 500 {
-                        Some((id, stat.win_rate))
-                    } else {
-                        None
+                    if flex_seen.insert(id.clone()) {
+                        flex_item_ids.push(id.clone());
                     }
-                })
-                .collect();
-            rec_entries.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-            for (id, _) in rec_entries {
-                if flex_item_ids.len() >= 4 {
-                    break;
-                }
-                if flex_seen.insert(id.clone()) {
-                    flex_item_ids.push(id.clone());
                 }
             }
         }
         flex_item_ids.truncate(4);
-
-        let damage_profile = infer_damage_profile(&core_item_ids, db);
 
         // Heartsteel ("3084") & Steel Your Heart ("1152") Enemy-Melee Feasibility Advisor
         let heartsteel_advice = match effective_enemy_melee_count {
@@ -1701,13 +1970,13 @@ impl TacticsEngine {
         });
 
         let opgg_tier = mayhem_profile.as_ref().map(|p| p.mayhem_tier).unwrap_or(0);
-        let opgg_id_set: HashSet<String> = mayhem_profile
+        let opgg_id_set: HashSet<&str> = mayhem_profile
             .as_ref()
-            .map(|p| p.opgg_top_augment_ids.iter().cloned().collect())
+            .map(|p| p.opgg_top_augment_ids.iter().map(|s| s.as_str()).collect())
             .unwrap_or_default();
-        let opgg_name_set: HashSet<String> = mayhem_profile
+        let opgg_name_set: HashSet<&str> = mayhem_profile
             .as_ref()
-            .map(|p| p.opgg_top_augment_names.iter().cloned().collect())
+            .map(|p| p.opgg_top_augment_names.iter().map(|s| s.as_str()).collect())
             .unwrap_or_default();
 
         // 4. Evaluate offered cards
@@ -1729,6 +1998,15 @@ impl TacticsEngine {
             .iter()
             .map(String::as_str)
             .collect();
+
+        let live_hp_stack_count: usize = state
+            .board
+            .enemies
+            .iter()
+            .flat_map(|e| e.items.iter())
+            .filter(|id| matches!(id.as_str(), "3084" | "3083"))
+            .count();
+        let active_tank_stack = threat_has_tank_stack || live_hp_stack_count >= 2;
 
         let evaluated_cards: Vec<EvaluatedCard> = state
             .offered_augments
@@ -1809,7 +2087,7 @@ impl TacticsEngine {
                 } else if is_pivot_for_selected {
                     if let Some(ref lt) = locked_track {
                         score += scale_track_bonus(5.0);
-                        if equip_excluded_aug_ids.contains(aug_id) {
+                        if is_equip_excluded_aug(aug_id) {
                             score += 0.25;
                         }
                         tag_type = CardTagType::Pivot;
@@ -1849,7 +2127,7 @@ impl TacticsEngine {
                             pivot_bonus *= 0.35;
                         }
                         score += pivot_bonus;
-                        if equip_excluded_aug_ids.contains(aug_id) {
+                        if is_equip_excluded_aug(aug_id) {
                             score += 0.25;
                         }
                         tag_type = CardTagType::Pivot;
@@ -1974,7 +2252,7 @@ impl TacticsEngine {
                 }
 
                 let opgg_mayhem_endorsed =
-                    opgg_id_set.contains(aug_id) || opgg_name_set.contains(&aug_meta.name);
+                    opgg_id_set.contains(aug_id.as_str()) || opgg_name_set.contains(aug_meta.name.as_str());
                 if opgg_mayhem_endorsed && tag_type != CardTagType::Trap {
                     let opgg_boost = if shrunk_delta < 0.0 {
                         0.0
@@ -2025,6 +2303,40 @@ impl TacticsEngine {
                             reason =
                                 format!("⚠️ 对面仅{melee_cnt}近战极难叠满任务 · {reason}");
                         }
+                    }
+                }
+
+                // Bidirectional Counter System: enemy threat tags + live 2999 scan -> Augment Card Boost
+                if tag_type != CardTagType::Trap && !excluded {
+                    if active_tank_stack
+                        && matches!(aug_id.as_str(), "1195" | "1045" | "1029" | "1225" | "3086")
+                    {
+                        score += 2.6;
+                        if tag_type == CardTagType::Neutral {
+                            tag_type = CardTagType::Synergy;
+                            badge = "🎯 克制前排巨坦".to_string();
+                        }
+                        reason.push_str(" · 克制前排巨坦");
+                    }
+                    if threat_has_heavy_heal
+                        && matches!(aug_id.as_str(), "1045" | "1048" | "3086" | "1015")
+                    {
+                        score += 2.2;
+                        if tag_type == CardTagType::Neutral {
+                            tag_type = CardTagType::Synergy;
+                            badge = "🎯 压制敌方强回血".to_string();
+                        }
+                        reason.push_str(" · 压制敌方强回血");
+                    }
+                    if threat_has_dive_burst
+                        && matches!(aug_id.as_str(), "1019" | "1063" | "1156")
+                    {
+                        score += 2.2;
+                        if tag_type == CardTagType::Neutral {
+                            tag_type = CardTagType::Synergy;
+                            badge = "🎯 反制敌方冲脸爆发".to_string();
+                        }
+                        reason.push_str(" · 反制敌方冲脸爆发");
                     }
                 }
 
@@ -2165,7 +2477,7 @@ impl TacticsEngine {
                     }
                 }
             }
-            if hp_stack_count >= 2 {
+            if hp_stack_count >= 2 || threat_has_tank_stack {
                 let raw_injected: Vec<String> = match damage_profile {
                     DamageProfile::Ap => hs_rule.inject_ap_item_ids.clone(),
                     DamageProfile::Tank => {
@@ -2186,12 +2498,17 @@ impl TacticsEngine {
                     if urgent_counter_item_id.is_none() {
                         urgent_counter_item_id = injected.first().cloned();
                     }
+                    let alert_reason = if hp_stack_count >= 2 {
+                        format!(
+                            "敌方已成型 {hp_stack_count} 件心之钢/狂徒，百分比削血装优先级置顶"
+                        )
+                    } else {
+                        "已标记敌方多前排巨坦，百分比削血与穿甲/法穿装优先级置顶".to_string()
+                    };
                     counter_alerts.push(CounterAlert {
                         id: hs_rule.id.clone(),
                         badge: "破钢打坦警报".to_string(),
-                        reason: format!(
-                            "敌方已成型 {hp_stack_count} 件心之钢/狂徒，百分比削血装优先级置顶"
-                        ),
+                        reason: alert_reason,
                         recommended_item_ids: injected,
                     });
                 }
@@ -2224,7 +2541,11 @@ impl TacticsEngine {
                     .filter(|id| is_sustain_core_item(id))
                     .count();
 
-                if has_fed_healer || healer_count >= 2 || sustain_core_count >= 2 {
+                if has_fed_healer
+                    || healer_count >= 2
+                    || sustain_core_count >= 2
+                    || threat_has_heavy_heal
+                {
                     let (injected, urgent_800g) = match damage_profile {
                         DamageProfile::Tank => (filter_existing_items(&["3075", "3076"], db), "3076"),
                         DamageProfile::Ap => (filter_existing_items(&["3165", "3916"], db), "3916"),
@@ -2329,6 +2650,25 @@ impl TacticsEngine {
             }
         }
 
+        // 6f. Anti-Dive / Burst Threat Tag Alert (`anti_dive_burst`)
+        if threat_has_dive_burst {
+            let injected = match damage_profile {
+                DamageProfile::Ap => filter_existing_items(&["3157"], db),
+                DamageProfile::Ad => filter_existing_items(&["6333", "3026", "6673"], db),
+                DamageProfile::Tank => filter_existing_items(&["3143", "3075"], db),
+            };
+            let already_owned = injected.iter().any(|id| owned_item_set.contains(id.as_str()));
+            if !injected.is_empty() && !already_owned {
+                counter_alerts.push(CounterAlert {
+                    id: "anti_dive_burst".to_string(),
+                    badge: "防冲脸保命警报".to_string(),
+                    reason: "已标记敌方高爆发冲脸阵容，建议提前补金身/死舞/复活甲防秒杀"
+                        .to_string(),
+                    recommended_item_ids: injected,
+                });
+            }
+        }
+
         let late_game_decay_warning = if state.board.game_time_seconds
             > rules.scaling_decay_after_seconds
             && core_item_ids.iter().any(|id| {
@@ -2396,6 +2736,8 @@ impl TacticsEngine {
             late_game_decay_warning,
             mayhem_profile,
             heartsteel_advice,
+            build_phase_label,
+            pivot_reforge_hint,
         }
     }
 }
@@ -2578,6 +2920,7 @@ mod tests {
                     },
                 ],
                 enemy_melee_override: None,
+                enemy_threat_tags: Vec::new(),
             },
             ..MatchState::default()
         };
@@ -3226,5 +3569,30 @@ mod tests {
                 plan.core_item_ids
             );
         }
+    }
+
+    #[test]
+    fn back_to_basics_1004_with_malignance_3118_emits_pivot_reforge_conflict_hint() {
+        let db = load_db();
+        let state = MatchState {
+            hero_id: "99".to_string(), // 拉克丝
+            stage: 3,
+            owned_augments: vec!["1004".to_string()], // 回归基本功
+            board: BoardSnapshot {
+                hero_id: "99".to_string(),
+                owned_item_ids: vec!["3118".to_string()], // 残疫
+                ..BoardSnapshot::default()
+            },
+            ..MatchState::default()
+        };
+        let plan = TacticsEngine::evaluate(&state, &db);
+        let hint = plan
+            .pivot_reforge_hint
+            .as_deref()
+            .expect("1004 + 3118 must emit pivot_reforge_hint");
+        assert!(
+            hint.contains("回归基本功") && hint.contains("机制冲突"),
+            "Unexpected conflict hint: {hint}"
+        );
     }
 }

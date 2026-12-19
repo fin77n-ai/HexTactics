@@ -130,6 +130,9 @@ pub enum SessionCommand {
     SetEnemyMeleeCount {
         count: Option<u8>,
     },
+    ToggleThreatTag {
+        tag: String,
+    },
     DismissOffer,
     UpdateBoard {
         patch: BoardPatchInput,
@@ -188,6 +191,8 @@ pub struct BoardView {
     pub enemies: Vec<EnemyHeroView>,
     #[serde(default)]
     pub enemy_melee_override: Option<u8>,
+    #[serde(default)]
+    pub enemy_threat_tags: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -218,6 +223,8 @@ pub struct TrackSummaryView {
     pub live_reason: String,
     #[serde(default)]
     pub core_item_previews: Vec<ItemSlotView>,
+    #[serde(default)]
+    pub target_augments: Vec<OwnedAugmentView>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -296,6 +303,10 @@ pub struct TacticalPlanView {
     pub late_game_decay_warning: Option<String>,
     pub shopping_plan: ShoppingPlanView,
     pub heartsteel_advice: HeartsteelAdviceView,
+    #[serde(default)]
+    pub build_phase_label: String,
+    #[serde(default)]
+    pub pivot_reforge_hint: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -640,6 +651,21 @@ impl TacticalSession {
             SessionCommand::SetEnemyMeleeCount { count } => {
                 self.state.board.enemy_melee_override = count.map(|n| n.min(5));
             }
+            SessionCommand::ToggleThreatTag { tag } => {
+                if matches!(tag.as_str(), "heavy_heal" | "tank_stack" | "dive_burst") {
+                    if let Some(pos) = self
+                        .state
+                        .board
+                        .enemy_threat_tags
+                        .iter()
+                        .position(|t| t == &tag)
+                    {
+                        self.state.board.enemy_threat_tags.remove(pos);
+                    } else {
+                        self.state.board.enemy_threat_tags.push(tag);
+                    }
+                }
+            }
             SessionCommand::DismissOffer => {
                 self.state.offered_augments.clear();
                 if !self.drawer_pinned {
@@ -881,6 +907,7 @@ impl TacticalSession {
                         ally_has_anti_heal: true,
                         enemies: Vec::new(),
                         enemy_melee_override: None,
+                        enemy_threat_tags: Vec::new(),
                     },
                     ..MatchState::default()
                 };
@@ -913,6 +940,7 @@ impl TacticalSession {
                             },
                         ],
                         enemy_melee_override: None,
+                        enemy_threat_tags: Vec::new(),
                     },
                     ..MatchState::default()
                 };
@@ -973,6 +1001,27 @@ impl TacticalSession {
             .take(3)
             .map(|id| self.build_item_slot(id))
             .collect();
+        let mut target_augments = Vec::with_capacity(5);
+        let mut seen_augs = std::collections::HashSet::new();
+        for aug_id in track
+            .pivot_augment_ids
+            .iter()
+            .chain(track.synergy_augment_ids.iter())
+        {
+            if target_augments.len() >= 5 {
+                break;
+            }
+            if !seen_augs.insert(aug_id.as_str()) {
+                continue;
+            }
+            if let Some(meta) = self.db.augments.get(aug_id) {
+                target_augments.push(OwnedAugmentView {
+                    id: aug_id.clone(),
+                    name: meta.name.clone(),
+                    rarity: meta.rarity,
+                });
+            }
+        }
         TrackSummaryView {
             id: track.id.clone(),
             name: track.name.clone(),
@@ -982,6 +1031,7 @@ impl TacticalSession {
             affinity_score: rounded_score,
             live_reason,
             core_item_previews,
+            target_augments,
         }
     }
 
@@ -1055,6 +1105,7 @@ impl TacticalSession {
                 ally_has_anti_heal: self.state.board.ally_has_anti_heal,
                 enemies,
                 enemy_melee_override: self.state.board.enemy_melee_override,
+                enemy_threat_tags: self.state.board.enemy_threat_tags.clone(),
             },
             has_live_match: self.has_live_match,
         };
@@ -1224,6 +1275,8 @@ impl TacticalSession {
                     .as_deref()
                     .map(|id| self.build_item_slot(id)),
             },
+            build_phase_label: plan.build_phase_label,
+            pivot_reforge_hint: plan.pivot_reforge_hint,
         };
 
         SessionProjection {
@@ -1604,5 +1657,73 @@ mod tests {
         assert_eq!(p_replaced.state.owned_augments.len(), 1);
         assert_eq!(p_replaced.state.owned_augments[0].id, "1045");
         assert!(p_replaced.state.offered_augments.is_empty());
+    }
+
+    #[test]
+    fn manual_select_track_switches_corki_items_and_populates_target_augments() {
+        let mut session = make_session();
+        let p_default = session.apply_command(SessionCommand::SelectHero {
+            hero_id: "42".to_string(), // 库奇
+        });
+        let default_ids: Vec<String> = p_default.plan.core_items.iter().map(|i| i.id.clone()).collect();
+
+        let p_burn = session.apply_command(SessionCommand::SelectTrack {
+            track_id: Some("infernal_conduit_burn".to_string()),
+        });
+        let burn_ids: Vec<String> = p_burn.plan.core_items.iter().map(|i| i.id.clone()).collect();
+        assert_ne!(
+            default_ids, burn_ids,
+            "Manual SelectTrack on Corki to infernal_conduit_burn must immediately update core_items"
+        );
+        let active_track = p_burn.plan.active_track.expect("active track");
+        assert_eq!(active_track.id, "infernal_conduit_burn");
+        assert!(
+            !active_track.target_augments.is_empty(),
+            "TrackSummaryView.target_augments must be non-empty"
+        );
+        assert!(active_track.target_augments.len() <= 5);
+    }
+
+    #[test]
+    fn toggle_threat_tag_tank_stack_boosts_giant_slayer_and_emits_counter_alert() {
+        let mut session = make_session();
+        session.apply_command(SessionCommand::SelectHero {
+            hero_id: "96".to_string(),
+        });
+        let p_base = session.apply_command(SessionCommand::OfferCards {
+            augment_ids: vec!["1195".to_string(), "1037".to_string(), "1058".to_string()],
+            is_reroll: false,
+        });
+        let base_score = p_base
+            .plan
+            .scored_cards
+            .iter()
+            .find(|c| c.augment_id == "1195")
+            .map(|c| c.score)
+            .expect("1195 card");
+
+        let p_tank = session.apply_command(SessionCommand::ToggleThreatTag {
+            tag: "tank_stack".to_string(),
+        });
+        assert!(p_tank.state.board.enemy_threat_tags.contains(&"tank_stack".to_string()));
+        let boosted_card = p_tank
+            .plan
+            .scored_cards
+            .iter()
+            .find(|c| c.augment_id == "1195")
+            .expect("1195 card");
+        assert!(
+            boosted_card.score > base_score + 2.0,
+            "tank_stack threat tag must boost 1195 (巨人杀手) score: base={base_score}, boosted={}",
+            boosted_card.score
+        );
+        assert!(
+            p_tank
+                .plan
+                .counter_alerts
+                .iter()
+                .any(|a| a.id == "anti_heartsteel_stack"),
+            "tank_stack must emit anti_heartsteel_stack counter alert"
+        );
     }
 }

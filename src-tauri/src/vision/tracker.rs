@@ -259,9 +259,11 @@ impl IconSignature {
 fn slot_highlight_luma(img: &RgbaImage, card_rect: PixelRect, tier_rect: PixelRect) -> f64 {
     let (cr, cg, cb) = average_rgb(img, card_rect);
     let (tr, tg, tb) = average_rgb(img, tier_rect);
+    let (pr, pg, pb) = peak_border_rgb(img, tier_rect);
     let card_luma = 0.299 * (cr as f64) + 0.587 * (cg as f64) + 0.114 * (cb as f64);
-    let tier_luma = 0.299 * (tr as f64) + 0.587 * (tg as f64) + 0.114 * (tb as f64);
-    card_luma * 0.55 + tier_luma * 0.45
+    let tier_avg_luma = 0.299 * (tr as f64) + 0.587 * (tg as f64) + 0.114 * (tb as f64);
+    let tier_peak_luma = 0.299 * (pr as f64) + 0.587 * (pg as f64) + 0.114 * (pb as f64);
+    card_luma * 0.25 + tier_avg_luma * 0.45 + tier_peak_luma * 0.30
 }
 
 /// Ultra-fast 24x6 mean-centered glyph fingerprint of `title_box` (~0.01ms to compute).
@@ -327,6 +329,7 @@ pub struct OfferVisualTracker {
     pub baseline_tiers: Vec<Option<AugmentRarity>>,
     pub pre_pick_hud_icons: Vec<IconSignature>,
     pub last_hovered_slot: Option<usize>,
+    pub last_cursor_slot: Option<usize>,
 }
 
 impl OfferVisualTracker {
@@ -382,7 +385,26 @@ impl OfferVisualTracker {
             baseline_tiers,
             pre_pick_hud_icons,
             last_hovered_slot: None,
+            last_cursor_slot: None,
         })
+    }
+
+    /// Track which card slot the physical cursor is currently positioned over (normalized `[0..1, 0..1]`).
+    pub fn update_cursor_slot(&mut self, cursor_norm: Option<(f64, f64)>, roi: &RoiConfig) {
+        let Some((cx, cy)) = cursor_norm else {
+            return;
+        };
+        let Some(slots) = roi.layouts.get(&self.layout_key) else {
+            return;
+        };
+        const X_TOL: f64 = 0.012;
+        for (idx, s) in slots.iter().enumerate() {
+            let b = &s.card_box;
+            if cx >= b.x - X_TOL && cx <= b.x + b.w + X_TOL && cy >= b.y && cy <= b.y + b.h {
+                self.last_cursor_slot = Some(idx);
+                return;
+            }
+        }
     }
 
     /// Update hovered/clicked card glow relative to baseline while the modal remains open.
@@ -419,15 +441,20 @@ impl OfferVisualTracker {
                 best_idx = i;
             }
         }
-        if best_rel >= 3.2 {
+        if best_rel >= 1.8 {
             self.last_hovered_slot = Some(best_idx);
         }
     }
 
     /// Resolve which card was picked after the modal closes:
-    /// 1. Check bottom-left `owned_hud_slots` for a newly landed augment icon matching a candidate `icon_box` via ZNCC;
-    /// 2. Fall back to `last_hovered_slot` (HUD-scale independent!).
+    /// 1. Direct physical cursor position over the clicked card slot (`last_cursor_slot`);
+    /// 2. Bottom-left `owned_hud_slots` ZNCC template match (`best_hud_match`);
+    /// 3. Visual hover glow fallback (`last_hovered_slot`) for mock/headless tests.
     pub fn resolve_picked_augment(&self, post_frame: &RgbaImage, roi: &RoiConfig) -> Option<String> {
+        if let Some(cursor_idx) = self.last_cursor_slot {
+            return self.offered_ids.get(cursor_idx).cloned();
+        }
+
         let w = post_frame.width();
         let h = post_frame.height();
 
@@ -611,6 +638,18 @@ impl<O: TitleOcrAdapter> OfferTrackerPipeline<O> {
         roi: &RoiConfig,
         rescan: bool,
     ) -> Vec<GameEvent> {
+        self.process_frame_with_cursor(frame, roi, rescan, None)
+    }
+
+    /// Process a captured RGBA frame with optional normalized physical cursor coordinates
+    /// `(cx, cy)` relative to the League client bounds for 100% reliable click-slot auto-pick.
+    pub fn process_frame_with_cursor(
+        &mut self,
+        frame: &RgbaImage,
+        roi: &RoiConfig,
+        rescan: bool,
+        cursor_norm: Option<(f64, f64)>,
+    ) -> Vec<GameEvent> {
         let win_w = frame.width();
         let win_h = frame.height();
         let mut partial_cards_visible = false;
@@ -657,6 +696,7 @@ impl<O: TitleOcrAdapter> OfferTrackerPipeline<O> {
                         if changed_indices.is_empty() {
                             self.vanished_frames = 0;
                             self.last_seen_at = Some(Instant::now());
+                            tracker.update_cursor_slot(cursor_norm, roi);
                             tracker.update_hover_glow(frame, roi);
                             self.active_tracker = Some(tracker);
                             return Vec::new();
@@ -713,6 +753,8 @@ impl<O: TitleOcrAdapter> OfferTrackerPipeline<O> {
                             // `last_hovered_slot` that triggers a bogus auto-pick when cards refresh!
                             if any_id_updated {
                                 tracker.last_hovered_slot = None;
+                                tracker.last_cursor_slot = None;
+                                tracker.update_cursor_slot(cursor_norm, roi);
                                 let updated_ids = tracker.offered_ids.clone();
                                 self.active_tracker = Some(tracker);
                                 return vec![GameEvent::CardOffer {
@@ -721,6 +763,7 @@ impl<O: TitleOcrAdapter> OfferTrackerPipeline<O> {
                                 }];
                             }
 
+                            tracker.update_cursor_slot(cursor_norm, roi);
                             tracker.update_hover_glow(frame, roi);
                             self.active_tracker = Some(tracker);
                             return Vec::new();
@@ -776,6 +819,7 @@ impl<O: TitleOcrAdapter> OfferTrackerPipeline<O> {
                 let mut new_tracker =
                     OfferVisualTracker::capture_initial(frame, roi, &layout_key, ids.clone());
                 if let Some(ref mut nt) = new_tracker {
+                    nt.update_cursor_slot(cursor_norm, roi);
                     nt.update_hover_glow(frame, roi);
                 }
                 self.active_tracker = new_tracker;
@@ -784,6 +828,7 @@ impl<O: TitleOcrAdapter> OfferTrackerPipeline<O> {
                     timestamp_ms: now_ms,
                 }];
             } else if let Some(ref mut tracker) = self.active_tracker {
+                tracker.update_cursor_slot(cursor_norm, roi);
                 tracker.update_hover_glow(frame, roi);
             }
             return Vec::new();
@@ -804,10 +849,14 @@ impl<O: TitleOcrAdapter> OfferTrackerPipeline<O> {
                 && self.vanished_frames < 2
                 && elapsed_since_last_seen_ms < 220
             {
+                if let Some(ref mut tracker) = self.active_tracker {
+                    tracker.update_cursor_slot(cursor_norm, roi);
+                }
                 return events;
             }
 
-            if let Some(tracker) = self.active_tracker.take() {
+            if let Some(mut tracker) = self.active_tracker.take() {
+                tracker.update_cursor_slot(cursor_norm, roi);
                 self.vanished_frames = 0;
                 self.pending_pick = Some(PendingPickCheck {
                     tracker,
@@ -944,6 +993,104 @@ mod tests {
             tracker.resolve_picked_augment(&idle_img, &roi),
             None,
             "Must NOT blindly pick slot 0 when neither HUD ZNCC nor hover glow matched"
+        );
+    }
+
+    #[test]
+    fn process_frame_with_cursor_auto_picks_clicked_slot_without_glow_or_hud() {
+        let root = project_root();
+        let db = StatsDb::load_from_root(&root).expect("StatsDb");
+        let mut roi_loader =
+            HotRoiLoader::load(root.join("config").join("rois.json")).expect("rois.json");
+        let roi = roi_loader.get().clone();
+
+        let offer_3 = image::open(
+            root.join("tests")
+                .join("fixtures")
+                .join("fixture_1080p_twins_punct.png"),
+        )
+        .unwrap()
+        .to_rgba8();
+        let offer_4 = image::open(
+            root.join("tests")
+                .join("fixtures")
+                .join("fixture_1080p_4card_mayhem.png"),
+        )
+        .unwrap()
+        .to_rgba8();
+        let idle_img = image::open(
+            root.join("tests")
+                .join("fixtures")
+                .join("fixture_1080p_idle_battle.png"),
+        )
+        .unwrap()
+        .to_rgba8();
+
+        // Test 3-card slots: left (0), middle (1), right (2)
+        for slot_idx in 0..3 {
+            let mock_ocr = MockTitleOcrAdapter::new(
+                &db.augments,
+                vec![vec![
+                    "罪恶快感".to_string(),
+                    "罪恶快感!".to_string(),
+                    "小蜜蜂!lI".to_string(),
+                ]],
+            );
+            let mut pipeline = OfferTrackerPipeline::new(mock_ocr);
+            let ev_offer = pipeline.process_frame_with_cursor(&offer_3, &roi, false, None);
+            let offered_ids = match ev_offer.first() {
+                Some(GameEvent::CardOffer { offered_ids, .. }) => offered_ids.clone(),
+                other => panic!("Expected CardOffer, got {other:?}"),
+            };
+
+            let b = &roi.layouts["cards_3"][slot_idx].card_box;
+            let cursor = Some((b.x + b.w * 0.5, b.y + b.h * 0.5));
+            let ev_dismiss = pipeline.process_frame_with_cursor(&idle_img, &roi, false, cursor);
+            assert!(matches!(ev_dismiss.first(), Some(GameEvent::OfferDismissed)));
+
+            std::thread::sleep(Duration::from_millis(330));
+            let ev_pick = pipeline.process_frame_with_cursor(&idle_img, &roi, false, None);
+            assert_eq!(
+                ev_pick,
+                vec![GameEvent::CardAutoPicked {
+                    augment_id: offered_ids[slot_idx].clone(),
+                }],
+                "3-card slot {slot_idx} must auto-pick via cursor without hover glow or HUD icon"
+            );
+        }
+
+        // Test 4-card 4th slot (index 3)
+        let mock_ocr_4 = MockTitleOcrAdapter::new(
+            &db.augments,
+            vec![vec![
+                "罪恶快感".to_string(),
+                "罪恶快感!".to_string(),
+                "小蜜蜂!lI".to_string(),
+                "虚幻武器".to_string(),
+            ]],
+        );
+        let mut pipeline_4 = OfferTrackerPipeline::new(mock_ocr_4);
+        let ev_offer_4 = pipeline_4.process_frame_with_cursor(&offer_4, &roi, false, None);
+        let offered_ids_4 = match ev_offer_4.first() {
+            Some(GameEvent::CardOffer { offered_ids, .. }) => offered_ids.clone(),
+            other => panic!("Expected 4-card CardOffer, got {other:?}"),
+        };
+        let b4 = &roi.layouts["cards_4"][3].card_box;
+        let cursor_4 = Some((b4.x + b4.w * 0.5, b4.y + b4.h * 0.5));
+        let ev_dismiss_4 = pipeline_4.process_frame_with_cursor(&idle_img, &roi, false, cursor_4);
+        assert!(matches!(
+            ev_dismiss_4.first(),
+            Some(GameEvent::OfferDismissed)
+        ));
+
+        std::thread::sleep(Duration::from_millis(330));
+        let ev_pick_4 = pipeline_4.process_frame_with_cursor(&idle_img, &roi, false, None);
+        assert_eq!(
+            ev_pick_4,
+            vec![GameEvent::CardAutoPicked {
+                augment_id: offered_ids_4[3].clone(),
+            }],
+            "4-card 4th slot must auto-pick via cursor without hover glow or HUD icon"
         );
     }
 }

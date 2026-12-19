@@ -448,6 +448,7 @@ fn rsi_fitness_scorecard_173_heroes() {
                     items: vec!["3084".to_string(), "3083".to_string()],
                 }],
                 enemy_melee_override: None,
+                enemy_threat_tags: Vec::new(),
             },
             ..MatchState::default()
         });

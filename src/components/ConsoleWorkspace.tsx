@@ -226,9 +226,9 @@ export function ConsoleWorkspace({
   }, [state.offeredAugments, onDispatch, dealRandom]);
 
   return (
-    <div className="min-h-screen bg-[#050810] text-[#F0E6D2]">
+    <div className="min-h-screen bg-[#060911] text-[#F3EFE6]">
       {/* Top Bar */}
-      <header className="sticky top-0 z-20 border-b border-[#C8AA6E]/30 bg-[#090D16]/95 px-5 py-3 backdrop-blur-md">
+      <header className="hx-glass-shell sticky top-0 z-20 border-x-0 border-t-0 px-5 py-3">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <div className="flex h-9 w-9 items-center justify-center rounded-lg border border-[#C8AA6E]/60 bg-gradient-to-br from-[#111E33] to-[#090D16] font-mono text-sm font-black text-[#0AC8B9]">
@@ -674,7 +674,7 @@ export function ConsoleWorkspace({
                 />
               </div>
 
-              <div className="w-full shrink-0 lg:w-[416px]">
+              <div className="w-full shrink-0 lg:w-[396px]">
                 <TacticsDrawer
                   projection={projection}
                   catalog={catalog}
@@ -688,6 +688,7 @@ export function ConsoleWorkspace({
                   onReplaceLastAugment={(augmentId) => onDispatch({ type: 'replace_last_augment', augmentId })}
                   onToggleOwnedItem={(itemId) => onDispatch({ type: 'toggle_owned_item', itemId })}
                   onSetEnemyMeleeCount={(count) => onDispatch({ type: 'set_enemy_melee_count', count })}
+                  onToggleThreatTag={(tag) => onDispatch({ type: 'toggle_threat_tag', tag })}
                   onToggleInteractive={() => onDispatch({ type: 'set_overlay_interactive' })}
                   uiScale={uiScale}
                   onCycleUiScale={onCycleUiScale}

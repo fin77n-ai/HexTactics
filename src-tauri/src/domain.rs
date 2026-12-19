@@ -308,6 +308,8 @@ pub struct BoardSnapshot {
     pub enemies: Vec<EnemyPlayerSnapshot>,
     #[serde(default)]
     pub enemy_melee_override: Option<u8>,
+    #[serde(default)]
+    pub enemy_threat_tags: Vec<String>,
 }
 
 impl Default for BoardSnapshot {
@@ -322,6 +324,7 @@ impl Default for BoardSnapshot {
             ally_has_anti_heal: false,
             enemies: Vec::new(),
             enemy_melee_override: None,
+            enemy_threat_tags: Vec::new(),
         }
     }
 }
@@ -475,4 +478,8 @@ pub struct TacticalPlan {
     pub late_game_decay_warning: Option<String>,
     pub mayhem_profile: Option<MayhemHeroProfile>,
     pub heartsteel_advice: HeartsteelAdvice,
+    #[serde(default)]
+    pub build_phase_label: String,
+    #[serde(default)]
+    pub pivot_reforge_hint: Option<String>,
 }

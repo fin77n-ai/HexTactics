@@ -109,6 +109,7 @@ interface PreviewState {
   allyHasAntiHeal: boolean;
   enemies: EnemyHeroInput[];
   enemyMeleeOverride: number | null;
+  enemyThreatTags: string[];
   showHud: boolean;
   showDrawer: boolean;
   drawerPinned: boolean;
@@ -201,6 +202,7 @@ function createDefaultState(): PreviewState {
     allyHasAntiHeal: true,
     enemies: [],
     enemyMeleeOverride: null,
+    enemyThreatTags: [],
     showHud: true,
     showDrawer: true,
     drawerPinned: false,
@@ -216,7 +218,7 @@ function buildProjection(st: PreviewState): SessionProjection {
   const bandBonus = st.band === 'top' ? 0.014 : 0;
   const heartsteelAdvice = computeHeartsteelAdvice(st);
   const recommendedTracks: TrackSummaryView[] = hero.trackIds
-    .map((tid, idx) => {
+    .map<TrackSummaryView | null>((tid, idx) => {
       const t = TRACKS.find((x) => x.id === tid);
       if (!t) return null;
       const synergyHits = st.ownedAugmentIds.filter((a) => t.keyAugments.includes(a)).length;
@@ -232,6 +234,7 @@ function buildProjection(st: PreviewState): SessionProjection {
               : itemHits > 0
                 ? `已出 ${itemHits} 件核心装备，实时重算推荐`
                 : '基于当前英雄胜率与版本基准实时评估';
+      const targetAugIds = Array.from(new Set([...t.keyAugments, '1058', '1088'])).slice(0, 4);
       return {
         id: t.id,
         name: t.name,
@@ -241,6 +244,7 @@ function buildProjection(st: PreviewState): SessionProjection {
         affinityScore,
         liveReason,
         coreItemPreviews: t.previewItemIds.map(itemSlot),
+        targetAugments: targetAugIds.map(ownedAugView),
       };
     })
     .filter((x): x is TrackSummaryView => x !== null)
@@ -395,6 +399,7 @@ function buildProjection(st: PreviewState): SessionProjection {
     allyHasAntiHeal: st.allyHasAntiHeal,
     enemies: st.enemies,
     enemyMeleeOverride: st.enemyMeleeOverride,
+    enemyThreatTags: st.enemyThreatTags,
   };
 
   return {
@@ -432,6 +437,11 @@ function buildProjection(st: PreviewState): SessionProjection {
       heartsteelAdvice,
       lateGameDecayWarning: st.gameTimeSeconds > 900 ? '对局已进入大后期，注意保命装与先手开团距离。' : null,
       shoppingPlan,
+      buildPhaseLabel:
+        st.selectedTrackId && activeTrack
+          ? `已锁定 · ${activeTrack.name}`
+          : '大数据高胜率核心',
+      pivotReforgeHint: null,
     },
     ui: {
       showHud: st.showHud,
@@ -608,6 +618,16 @@ export function createBrowserFallback() {
       case 'set_enemy_melee_count':
         state = { ...state, enemyMeleeOverride: command.count };
         break;
+      case 'toggle_threat_tag': {
+        const hasTag = state.enemyThreatTags.includes(command.tag);
+        state = {
+          ...state,
+          enemyThreatTags: hasTag
+            ? state.enemyThreatTags.filter((t) => t !== command.tag)
+            : [...state.enemyThreatTags, command.tag],
+        };
+        break;
+      }
       case 'dismiss_offer':
         state = { ...state, offeredAugments: [] };
         break;

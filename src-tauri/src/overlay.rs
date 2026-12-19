@@ -36,7 +36,31 @@ pub struct OverlayLayoutCache {
     hud_visible: bool,
     drawer_visible: bool,
     interaction_mode: OverlayInteractionMode,
+    capsule_hover_ticks: u8,
+    actual_hud_interactive: Option<bool>,
+    actual_drawer_interactive: Option<bool>,
     tick_counter: u32,
+}
+
+#[cfg(windows)]
+fn is_cursor_inside_rect(rect: PixelRect, margin_px: i32) -> bool {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+
+    let mut pt = POINT::default();
+    if unsafe { GetCursorPos(&mut pt) }.is_err() {
+        return false;
+    }
+    let left = rect.x - margin_px;
+    let top = rect.y - margin_px;
+    let right = rect.x + rect.w as i32 + margin_px;
+    let bottom = rect.y + rect.h as i32 + margin_px;
+    pt.x >= left && pt.x <= right && pt.y >= top && pt.y <= bottom
+}
+
+#[cfg(not(windows))]
+fn is_cursor_inside_rect(_rect: PixelRect, _margin_px: i32) -> bool {
+    true
 }
 
 /// Apply default click-first interactive, non-activating, zero-shadow, capture-excluded Win32 styles:
@@ -384,11 +408,6 @@ pub fn sync_overlay_windows_v2(
 
     let mode_changed = cache.interaction_mode != interaction_mode;
     if mode_changed {
-        for label in ["cards-hud", "tactics-drawer"] {
-            if let Some(w) = app.get_webview_window(label) {
-                let _ = set_overlay_interactive(&w, interactive);
-            }
-        }
         cache.interaction_mode = interaction_mode;
     }
 
@@ -403,7 +422,7 @@ pub fn sync_overlay_windows_v2(
                 width: 1920,
                 height: 1080,
             });
-            if let Some(rect) = compute_cards_hud_physical_bounds(
+            let hud_rect = compute_cards_hud_physical_bounds(
                 roi,
                 offer_card_count,
                 bounds.left,
@@ -412,26 +431,36 @@ pub fn sync_overlay_windows_v2(
                 bounds.height,
                 sf,
                 has_reroll_banner,
-            ) {
+            );
+            if let Some(rect) = hud_rect {
                 if cache.last_hud_rect != Some(rect) {
                     let _ = hud_win.set_position(PhysicalPosition::new(rect.x, rect.y));
                     let _ = hud_win.set_size(PhysicalSize::new(rect.w, rect.h));
                     cache.last_hud_rect = Some(rect);
                 }
             }
+            let want_hud_interactive = interactive
+                && hud_rect
+                    .map(|rect| is_cursor_inside_rect(rect, 24))
+                    .unwrap_or(false);
             if !cache.hud_visible {
-                let _ = set_overlay_interactive(&hud_win, interactive);
+                let _ = set_overlay_interactive(&hud_win, want_hud_interactive);
                 show_window_no_activate(&hud_win);
                 cache.hud_visible = true;
-            } else if should_reassert_topmost {
-                if interactive {
-                    let _ = set_overlay_interactive(&hud_win, true);
+                cache.actual_hud_interactive = Some(want_hud_interactive);
+            } else {
+                if mode_changed || cache.actual_hud_interactive != Some(want_hud_interactive) {
+                    let _ = set_overlay_interactive(&hud_win, want_hud_interactive);
+                    cache.actual_hud_interactive = Some(want_hud_interactive);
                 }
-                reassert_topmost_no_activate(&hud_win);
+                if should_reassert_topmost {
+                    reassert_topmost_no_activate(&hud_win);
+                }
             }
         } else if cache.hud_visible {
             hide_window_quiet(&hud_win);
             cache.hud_visible = false;
+            cache.actual_hud_interactive = None;
         }
     }
 
@@ -462,19 +491,39 @@ pub fn sync_overlay_windows_v2(
                 let _ = drawer_win.set_size(PhysicalSize::new(rect.w, rect.h));
                 cache.last_drawer_rect = Some(rect);
             }
+            let want_drawer_interactive = if !interactive {
+                cache.capsule_hover_ticks = 0;
+                false
+            } else if user_show_drawer {
+                cache.capsule_hover_ticks = 0;
+                true
+            } else if is_cursor_inside_rect(rect, 8) {
+                cache.capsule_hover_ticks = cache.capsule_hover_ticks.saturating_add(1);
+                cache.capsule_hover_ticks >= 1
+            } else {
+                cache.capsule_hover_ticks = 0;
+                false
+            };
             if !cache.drawer_visible {
-                let _ = set_overlay_interactive(&drawer_win, interactive);
+                let _ = set_overlay_interactive(&drawer_win, want_drawer_interactive);
                 show_window_no_activate(&drawer_win);
                 cache.drawer_visible = true;
-            } else if should_reassert_topmost {
-                if interactive {
-                    let _ = set_overlay_interactive(&drawer_win, true);
+                cache.actual_drawer_interactive = Some(want_drawer_interactive);
+            } else {
+                if mode_changed || cache.actual_drawer_interactive != Some(want_drawer_interactive)
+                {
+                    let _ = set_overlay_interactive(&drawer_win, want_drawer_interactive);
+                    cache.actual_drawer_interactive = Some(want_drawer_interactive);
                 }
-                reassert_topmost_no_activate(&drawer_win);
+                if should_reassert_topmost {
+                    reassert_topmost_no_activate(&drawer_win);
+                }
             }
         } else if cache.drawer_visible {
             hide_window_quiet(&drawer_win);
             cache.drawer_visible = false;
+            cache.capsule_hover_ticks = 0;
+            cache.actual_drawer_interactive = None;
         }
     }
 

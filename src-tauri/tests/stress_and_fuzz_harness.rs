@@ -153,6 +153,7 @@ fn test_1_full_173_hero_high_throughput_latency_benchmark() {
                 ally_has_anti_heal: cycle % 3 == 0,
                 enemies,
                 enemy_melee_override: None,
+                enemy_threat_tags: Vec::new(),
             },
         };
 
