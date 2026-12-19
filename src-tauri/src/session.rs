@@ -411,6 +411,8 @@ pub struct TacticalSession {
     shop_window_mode: String,
     champ_select_raw: Option<crate::lcu::ChampSelectRawSnapshot>,
     champ_select_drawer_opened: bool,
+    last_auto_pick_at: Option<std::time::Instant>,
+    last_auto_pick_game_time: Option<f64>,
 }
 
 impl TacticalSession {
@@ -457,6 +459,8 @@ impl TacticalSession {
             shop_window_mode: "none".to_string(),
             champ_select_raw: None,
             champ_select_drawer_opened: false,
+            last_auto_pick_at: None,
+            last_auto_pick_game_time: None,
         }
     }
 
@@ -805,6 +809,8 @@ impl TacticalSession {
                 self.shop_window_mode = "none".to_string();
                 self.champ_select_raw = None;
                 self.champ_select_drawer_opened = false;
+                self.last_auto_pick_at = None;
+                self.last_auto_pick_game_time = None;
             }
         }
         self.projection()
@@ -816,6 +822,33 @@ impl TacticalSession {
                 offered_ids,
                 timestamp_ms,
             } => {
+                // Double safety net: if an auto-picked augment was recorded < 2.5s ago AND a brand-new
+                // CardOffer arrives in the SAME game-time window (< 8s elapsed), the modal is STILL OPEN
+                // after a reroll rather than advancing to the next stage — undo that premature auto-pick!
+                if let (Some(pick_at), Some(pick_gt)) =
+                    (self.last_auto_pick_at, self.last_auto_pick_game_time)
+                {
+                    let wall_elapsed = pick_at.elapsed();
+                    let game_time_delta = (self.state.board.game_time_seconds - pick_gt).abs();
+                    if wall_elapsed < std::time::Duration::from_millis(2500)
+                        && game_time_delta < 8.0
+                    {
+                        if let Some(prov_id) = self.state.provisional_auto_lock_id.take() {
+                            if let Some(pos) = self
+                                .state
+                                .owned_augments
+                                .iter()
+                                .rposition(|id| id == &prov_id)
+                            {
+                                self.state.owned_augments.remove(pos);
+                                self.state.stage =
+                                    ((self.state.owned_augments.len() as u8) + 1).clamp(1, 6);
+                            }
+                        }
+                    }
+                }
+                self.last_auto_pick_at = None;
+                self.last_auto_pick_game_time = None;
                 self.state = process_card_offer(&self.state, offered_ids, timestamp_ms);
                 self.has_live_match = true;
             }
@@ -827,6 +860,8 @@ impl TacticalSession {
             }
             crate::sensor::GameEvent::CardAutoPicked { augment_id } => {
                 self.state = auto_lock_augment(&self.state, &augment_id);
+                self.last_auto_pick_at = Some(std::time::Instant::now());
+                self.last_auto_pick_game_time = Some(self.state.board.game_time_seconds);
                 if !self.drawer_pinned {
                     self.show_drawer = false;
                 }

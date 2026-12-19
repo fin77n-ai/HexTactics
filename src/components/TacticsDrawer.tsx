@@ -805,7 +805,11 @@ export function TacticsDrawer({
             {/* Prominent High-Contrast Augment x Track Synergy Driver Banner */}
             <section
               data-testid="synergy-driver-banner"
-              className="hx-frosted-card border-[#0ED3C5]/55 bg-gradient-to-br from-[#0ED3C5]/18 via-[#0A101E]/90 to-amber-500/12 p-3"
+              className={`hx-frosted-card p-3 ${
+                state.ownedAugments.length > 0
+                  ? 'border-[#0ED3C5]/65 bg-gradient-to-br from-[#0ED3C5]/20 via-[#0A101E]/90 to-amber-500/14'
+                  : 'border-white/20 bg-gradient-to-br from-slate-800/45 via-[#0A101E]/90 to-slate-900/60'
+              }`}
             >
               <div className="flex items-center justify-between gap-2">
                 <button
@@ -813,7 +817,11 @@ export function TacticsDrawer({
                   onClick={() => setActiveTab('tracks')}
                   className="flex min-w-0 flex-1 items-center gap-1.5 text-left transition hover:text-cyan-200"
                 >
-                  <Sparkles className="h-4 w-4 shrink-0 text-[#0ED3C5]" />
+                  <Sparkles
+                    className={`h-4 w-4 shrink-0 ${
+                      state.ownedAugments.length > 0 ? 'text-[#0ED3C5]' : 'text-slate-300'
+                    }`}
+                  />
                   <span className="hud-text-shadow truncate text-[13px] sm:text-sm font-extrabold text-white">
                     ✨ 海克斯 × 流派驱动
                   </span>
@@ -840,36 +848,66 @@ export function TacticsDrawer({
                 )}
               </div>
 
-              <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                <span className="rounded-md border border-[#0ED3C5]/50 bg-[#0ED3C5]/20 px-2 py-0.5 text-xs font-extrabold text-cyan-100">
-                  流派：{plan.activeTrack ? plan.activeTrack.name : '智能最优'}
-                </span>
-                {state.ownedAugments.length > 0 ? (
-                  state.ownedAugments.slice(0, 4).map((aug) => (
+              {state.ownedAugments.length > 0 ? (
+                <>
+                  <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
                     <span
-                      key={aug.id}
-                      className="inline-flex items-center gap-1 rounded-md border border-emerald-400/60 bg-emerald-500/20 px-2 py-0.5 text-xs font-extrabold text-emerald-100"
+                      data-testid="synergy-active-badge"
+                      className="inline-flex items-center gap-1 rounded-md border border-amber-300/70 bg-amber-500/25 px-2 py-0.5 text-xs font-extrabold text-amber-100"
                     >
-                      <AugmentIconThumb
-                        src={aug.iconUrl}
-                        name={aug.name}
-                        rarity={aug.rarity}
-                        size="xs"
-                      />
-                      <span>已拿：{aug.name}</span>
+                      ⚡ 已随海克斯实时变阵
                     </span>
-                  ))
-                ) : (
-                  <span className="text-xs font-semibold text-slate-200">
-                    尚未锁定海克斯 · 选牌后自动联动
-                  </span>
-                )}
-              </div>
+                    <span className="rounded-md border border-[#0ED3C5]/50 bg-[#0ED3C5]/20 px-2 py-0.5 text-xs font-extrabold text-cyan-100">
+                      流派：{plan.activeTrack ? plan.activeTrack.name : '智能最优'}
+                    </span>
+                  </div>
 
-              {plan.buildPhaseLabel && (
-                <p className="hud-text-shadow mt-1.5 text-xs font-bold leading-snug text-amber-200">
-                  {plan.buildPhaseLabel}
-                </p>
+                  <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                    {state.ownedAugments.slice(0, 4).map((aug) => (
+                      <span
+                        key={aug.id}
+                        className="inline-flex items-center gap-1 rounded-md border border-emerald-400/60 bg-emerald-500/20 py-0.5 pr-1 pl-1.5 text-xs font-extrabold text-emerald-100"
+                      >
+                        <AugmentIconThumb
+                          src={aug.iconUrl}
+                          name={aug.name}
+                          rarity={aug.rarity}
+                          size="xs"
+                        />
+                        <span>已拿：{aug.name}</span>
+                        <button
+                          type="button"
+                          onClick={() => onRemoveAugment(aug.id)}
+                          title={`移除 ${aug.name} 并重算出装`}
+                          aria-label={`移除 ${aug.name}`}
+                          className="ml-0.5 inline-flex h-4 w-4 items-center justify-center rounded border border-white/15 bg-black/30 text-[10px] font-extrabold leading-none text-white/85 transition hover:border-rose-400 hover:bg-rose-500/85 hover:text-white"
+                        >
+                          ×
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+
+                  {plan.buildPhaseLabel && (
+                    <p className="hud-text-shadow mt-1.5 text-xs font-bold leading-snug text-amber-200">
+                      {plan.buildPhaseLabel}
+                    </p>
+                  )}
+                </>
+              ) : (
+                <div className="mt-1.5 flex flex-col gap-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span
+                      data-testid="synergy-baseline-badge"
+                      className="rounded-md border border-white/20 bg-white/[0.08] px-2 py-0.5 text-xs font-bold text-slate-200"
+                    >
+                      待选海克斯 · 基础推荐出装（选牌后自动根据海克斯变阵）
+                    </span>
+                  </div>
+                  <span className="text-[11px] font-semibold text-slate-300">
+                    当前流派：{plan.activeTrack ? plan.activeTrack.name : '智能最优'}
+                  </span>
+                </div>
               )}
             </section>
 
@@ -889,6 +927,7 @@ export function TacticsDrawer({
               <div className="grid grid-cols-3 gap-2">
                 {plan.coreItems.slice(0, 3).map((item, idx) => {
                   const owned = ownedItemIds.has(item.id);
+                  const isSynergyBoosted = state.ownedAugments.length > 0 && idx === 0;
                   return (
                     <button
                       key={item.id}
@@ -897,7 +936,9 @@ export function TacticsDrawer({
                       className={`relative flex flex-col items-center gap-1.5 rounded-xl border p-2 text-center transition ${
                         owned
                           ? 'border-emerald-400/80 bg-emerald-500/20'
-                          : 'border-amber-300/35 bg-white/[0.06] hover:border-amber-300/70'
+                          : isSynergyBoosted
+                            ? 'border-[#0ED3C5]/75 bg-[#0ED3C5]/12 hover:border-[#0ED3C5]'
+                            : 'border-amber-300/35 bg-white/[0.06] hover:border-amber-300/70'
                       }`}
                     >
                       <span className="text-xs font-extrabold text-slate-200">#{idx + 1}</span>
@@ -911,9 +952,21 @@ export function TacticsDrawer({
                         name={item.name}
                         iconUrl={item.iconUrl}
                         className={`h-10 w-10 rounded-lg border-2 shadow-md ${
-                          owned ? 'border-emerald-400' : 'border-amber-300/80'
+                          owned
+                            ? 'border-emerald-400'
+                            : isSynergyBoosted
+                              ? 'border-[#0ED3C5]'
+                              : 'border-amber-300/80'
                         }`}
                       />
+                      {isSynergyBoosted && (
+                        <span
+                          data-testid="core-item-synergy-tag"
+                          className="rounded border border-[#0ED3C5]/60 bg-[#0ED3C5]/20 px-1.5 py-0.5 text-[10px] font-extrabold leading-none text-cyan-100"
+                        >
+                          ⚡海克斯联动
+                        </span>
+                      )}
                       <span className="hud-text-shadow line-clamp-1 text-[13px] sm:text-sm font-extrabold text-white">
                         {item.name}
                       </span>
@@ -1147,7 +1200,7 @@ export function TacticsDrawer({
                 <div className="mb-2 flex items-center justify-between gap-2 text-xs">
                   <span className="inline-flex items-center gap-1 font-extrabold text-cyan-100">
                     <Zap className="h-3.5 w-3.5 text-[#0ED3C5]" />
-                    本轮候选 · 点击秒锁
+                    本轮候选 · 点击秒锁（立即锁入并重算出装）
                   </span>
                   <span className="text-xs font-semibold text-slate-200">
                     按「{plan.activeTrack ? plan.activeTrack.name : '智能最优'}」

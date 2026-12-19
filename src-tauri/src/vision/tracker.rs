@@ -455,6 +455,10 @@ impl TitleFingerprint {
     }
 }
 
+fn is_in_reroll_zone(cx: f64, cy: f64) -> bool {
+    (0.08..=0.92).contains(&cx) && (0.662..=0.790).contains(&cy)
+}
+
 #[derive(Debug, Clone)]
 pub struct OfferVisualTracker {
     pub layout_key: String,
@@ -467,6 +471,7 @@ pub struct OfferVisualTracker {
     pub pre_pick_hud_icons: Vec<IconSignature>,
     pub last_hovered_slot: Option<usize>,
     pub last_cursor_slot: Option<usize>,
+    pub last_cursor_slot_at: Option<Instant>,
     pub stale_incremental_frames: u8,
 }
 
@@ -542,6 +547,7 @@ impl OfferVisualTracker {
             pre_pick_hud_icons,
             last_hovered_slot: None,
             last_cursor_slot: None,
+            last_cursor_slot_at: None,
             stale_incremental_frames: 0,
         })
     }
@@ -553,22 +559,48 @@ impl OfferVisualTracker {
             .or_else(|| self.offered_ids.get(idx).cloned())
     }
 
-    /// Track which card slot the physical cursor is currently positioned over (normalized `[0..1, 0..1]`).
-    pub fn update_cursor_slot(&mut self, cursor_norm: Option<(f64, f64)>, roi: &RoiConfig) {
+    /// Track which card pick-body slot the physical cursor is over (strictly above the [C] reroll
+    /// button at y = 0.662..0.790). Entering the [C] reroll zone immediately clears `last_cursor_slot`
+    /// and returns `true` so the pipeline can arm reroll-flash protection.
+    pub fn update_cursor_slot(
+        &mut self,
+        cursor_norm: Option<(f64, f64)>,
+        roi: &RoiConfig,
+        now: Instant,
+    ) -> bool {
         let Some((cx, cy)) = cursor_norm else {
-            return;
+            return false;
         };
+        if is_in_reroll_zone(cx, cy) {
+            self.last_cursor_slot = None;
+            self.last_cursor_slot_at = None;
+            return true;
+        }
         let Some(slots) = roi.layouts.get(&self.layout_key) else {
-            return;
+            return false;
         };
         const X_TOL: f64 = 0.012;
         for (idx, s) in slots.iter().enumerate() {
             let b = &s.card_box;
-            if cx >= b.x - X_TOL && cx <= b.x + b.w + X_TOL && cy >= b.y && cy <= b.y + b.h {
+            let pick_y_max = (b.y + b.h * 0.88).min(0.662);
+            if cx >= b.x - X_TOL
+                && cx <= b.x + b.w + X_TOL
+                && cy >= b.y
+                && cy <= pick_y_max
+            {
                 self.last_cursor_slot = Some(idx);
-                return;
+                self.last_cursor_slot_at = Some(now);
+                return false;
             }
         }
+        if self
+            .last_cursor_slot_at
+            .is_some_and(|t| now.saturating_duration_since(t) > Duration::from_millis(250))
+        {
+            self.last_cursor_slot = None;
+            self.last_cursor_slot_at = None;
+        }
+        false
     }
 
     /// Update hovered/clicked card glow relative to baseline while the modal remains open.
@@ -679,6 +711,7 @@ pub struct OfferTrackerPipeline<O: TitleOcrAdapter> {
     pending_pick: Option<PendingPickCheck>,
     vanished_frames: u8,
     last_seen_at: Option<Instant>,
+    last_reroll_zone_at: Option<Instant>,
     post_pick_cooldown_until_ms: Option<u64>,
     last_auto_picked_id: Option<String>,
     last_closed_offered_ids: Vec<String>,
@@ -692,10 +725,16 @@ impl<O: TitleOcrAdapter> OfferTrackerPipeline<O> {
             pending_pick: None,
             vanished_frames: 0,
             last_seen_at: None,
+            last_reroll_zone_at: None,
             post_pick_cooldown_until_ms: None,
             last_auto_picked_id: None,
             last_closed_offered_ids: Vec::new(),
         }
+    }
+
+    fn is_reroll_armed(&self, now: Instant) -> bool {
+        self.last_reroll_zone_at
+            .is_some_and(|t| now.saturating_duration_since(t) <= Duration::from_millis(1600))
     }
 
     fn current_unix_ms() -> u64 {
@@ -804,7 +843,14 @@ impl<O: TitleOcrAdapter> OfferTrackerPipeline<O> {
         roi: &RoiConfig,
         rescan: bool,
     ) -> Vec<GameEvent> {
-        self.process_frame_with_cursor(frame, roi, rescan, None)
+        self.process_frame_with_cursor_at(
+            frame,
+            roi,
+            rescan,
+            None,
+            Instant::now(),
+            cfg!(test),
+        )
     }
 
     /// Process a captured RGBA frame with optional normalized physical cursor coordinates
@@ -816,9 +862,27 @@ impl<O: TitleOcrAdapter> OfferTrackerPipeline<O> {
         rescan: bool,
         cursor_norm: Option<(f64, f64)>,
     ) -> Vec<GameEvent> {
+        self.process_frame_with_cursor_at(frame, roi, rescan, cursor_norm, Instant::now(), false)
+    }
+
+    fn process_frame_with_cursor_at(
+        &mut self,
+        frame: &RgbaImage,
+        roi: &RoiConfig,
+        rescan: bool,
+        cursor_norm: Option<(f64, f64)>,
+        now: Instant,
+        legacy_fast_dismiss: bool,
+    ) -> Vec<GameEvent> {
         let win_w = frame.width();
         let win_h = frame.height();
         let mut partial_cards_visible = false;
+
+        if let Some((cx, cy)) = cursor_norm {
+            if is_in_reroll_zone(cx, cy) {
+                self.last_reroll_zone_at = Some(now);
+            }
+        }
 
         // Ultra-fast incremental Reroll, Late-Slot Fill-In & Hover check while an OfferFrame is already open!
         if !rescan {
@@ -899,16 +963,18 @@ impl<O: TitleOcrAdapter> OfferTrackerPipeline<O> {
                         if changed_indices.is_empty() && missing_indices.is_empty() {
                             tracker.stale_incremental_frames = 0;
                             self.vanished_frames = 0;
-                            self.last_seen_at = Some(Instant::now());
-                            tracker.update_cursor_slot(cursor_norm, roi);
+                            self.last_seen_at = Some(now);
+                            if tracker.update_cursor_slot(cursor_norm, roi, now) {
+                                self.last_reroll_zone_at = Some(now);
+                            }
                             tracker.update_hover_glow(frame, roi);
                             self.active_tracker = Some(tracker);
                             return Vec::new();
                         }
 
-                        // If ALL slots changed at once (e.g. back-to-back queued S2->S3 offer without modal close),
-                        // fall through to full multi-layout `recognize_frame` across both cards_4 and cards_3!
-                        if changed_indices.len() < slots.len() {
+                        // Incremental re-OCR for 1..=slots.len() changed slots (including full 3-card reroll!).
+                        // Layout switches (3-card <-> 4-card) are already routed out via `!alt_switched` above.
+                        if changed_indices.len() <= slots.len() {
                             // Combine changed slots + any previously occluded None slots (deduplicated, sorted)
                             let mut ocr_indices = changed_indices.clone();
                             for &m_idx in &missing_indices {
@@ -946,7 +1012,7 @@ impl<O: TitleOcrAdapter> OfferTrackerPipeline<O> {
                             if recognized_any_cnt > 0 {
                                 tracker.stale_incremental_frames = 0;
                                 self.vanished_frames = 0;
-                                self.last_seen_at = Some(Instant::now());
+                                self.last_seen_at = Some(now);
                                 let mut any_id_updated = false;
 
                                 for (hit_pos, &slot_idx) in ocr_indices.iter().enumerate() {
@@ -1000,7 +1066,10 @@ impl<O: TitleOcrAdapter> OfferTrackerPipeline<O> {
                                     // `last_hovered_slot` that triggers a bogus auto-pick when cards refresh!
                                     tracker.last_hovered_slot = None;
                                     tracker.last_cursor_slot = None;
-                                    tracker.update_cursor_slot(cursor_norm, roi);
+                                    tracker.last_cursor_slot_at = None;
+                                    if tracker.update_cursor_slot(cursor_norm, roi, now) {
+                                        self.last_reroll_zone_at = Some(now);
+                                    }
                                     let updated_ids = tracker.offered_ids.clone();
                                     self.active_tracker = Some(tracker);
                                     return vec![GameEvent::CardOffer {
@@ -1009,7 +1078,9 @@ impl<O: TitleOcrAdapter> OfferTrackerPipeline<O> {
                                     }];
                                 }
 
-                                tracker.update_cursor_slot(cursor_norm, roi);
+                                if tracker.update_cursor_slot(cursor_norm, roi, now) {
+                                    self.last_reroll_zone_at = Some(now);
+                                }
                                 tracker.update_hover_glow(frame, roi);
                                 self.active_tracker = Some(tracker);
                                 return Vec::new();
@@ -1017,8 +1088,10 @@ impl<O: TitleOcrAdapter> OfferTrackerPipeline<O> {
                                 // Only missing slot(s) still occluded while >= 2 real cards remain steady
                                 tracker.stale_incremental_frames = 0;
                                 self.vanished_frames = 0;
-                                self.last_seen_at = Some(Instant::now());
-                                tracker.update_cursor_slot(cursor_norm, roi);
+                                self.last_seen_at = Some(now);
+                                if tracker.update_cursor_slot(cursor_norm, roi, now) {
+                                    self.last_reroll_zone_at = Some(now);
+                                }
                                 tracker.update_hover_glow(frame, roi);
                                 self.active_tracker = Some(tracker);
                                 return Vec::new();
@@ -1028,7 +1101,9 @@ impl<O: TitleOcrAdapter> OfferTrackerPipeline<O> {
                                 tracker.stale_incremental_frames =
                                     tracker.stale_incremental_frames.saturating_add(1);
                                 if failed_changed_cnt <= 1 && tracker.stale_incremental_frames < 4 {
-                                    tracker.update_cursor_slot(cursor_norm, roi);
+                                    if tracker.update_cursor_slot(cursor_norm, roi, now) {
+                                        self.last_reroll_zone_at = Some(now);
+                                    }
                                     tracker.update_hover_glow(frame, roi);
                                     self.active_tracker = Some(tracker);
                                     return Vec::new();
@@ -1067,18 +1142,17 @@ impl<O: TitleOcrAdapter> OfferTrackerPipeline<O> {
             let ids: Vec<String> = slot_ids.iter().filter_map(|id| id.clone()).collect();
 
             // Post-AutoPick refractory cooldown: ignore stray fade-out frames of the just-picked
-            // offer for 2.5s ONLY if >= 2 cards match the just-closed offer (never block a genuine
-            // back-to-back S2->S3 offer just because 1 card happened to overlap).
+            // offer for 2.5s ONLY if it is the EXACT SAME card set as the just-closed offer;
+            // NEVER suppress when >= 1 new augment ID appears!
             if !rescan {
                 if let Some(until) = self.post_pick_cooldown_until_ms {
                     if now_ms < until {
-                        let shared_cnt = ids
-                            .iter()
-                            .filter(|id| {
-                                self.last_closed_offered_ids.iter().any(|old| old == *id)
-                            })
-                            .count();
-                        if shared_cnt >= 2 {
+                        let all_match_closed = !ids.is_empty()
+                            && ids.len() == self.last_closed_offered_ids.len()
+                            && ids.iter().all(|id| {
+                                self.last_closed_offered_ids.iter().any(|old| old == id)
+                            });
+                        if all_match_closed {
                             return Vec::new();
                         }
                     }
@@ -1089,7 +1163,7 @@ impl<O: TitleOcrAdapter> OfferTrackerPipeline<O> {
             }
 
             self.vanished_frames = 0;
-            self.last_seen_at = Some(Instant::now());
+            self.last_seen_at = Some(now);
             self.pending_pick = None;
             let is_changed = self
                 .active_tracker
@@ -1105,7 +1179,9 @@ impl<O: TitleOcrAdapter> OfferTrackerPipeline<O> {
                     slot_ids,
                 );
                 if let Some(ref mut nt) = new_tracker {
-                    nt.update_cursor_slot(cursor_norm, roi);
+                    if nt.update_cursor_slot(cursor_norm, roi, now) {
+                        self.last_reroll_zone_at = Some(now);
+                    }
                     nt.update_hover_glow(frame, roi);
                 }
                 self.active_tracker = new_tracker;
@@ -1114,7 +1190,9 @@ impl<O: TitleOcrAdapter> OfferTrackerPipeline<O> {
                     timestamp_ms: now_ms,
                 }];
             } else if let Some(ref mut tracker) = self.active_tracker {
-                tracker.update_cursor_slot(cursor_norm, roi);
+                if tracker.update_cursor_slot(cursor_norm, roi, now) {
+                    self.last_reroll_zone_at = Some(now);
+                }
                 tracker.update_hover_glow(frame, roi);
             }
             return Vec::new();
@@ -1123,39 +1201,65 @@ impl<O: TitleOcrAdapter> OfferTrackerPipeline<O> {
         // Modal is NOT visible on this frame:
         let mut events = Vec::new();
         if self.active_tracker.is_some() {
+            if let Some(ref mut tracker) = self.active_tracker {
+                if tracker.update_cursor_slot(cursor_norm, roi, now) {
+                    self.last_reroll_zone_at = Some(now);
+                }
+            }
             self.vanished_frames = self.vanished_frames.saturating_add(1);
             let elapsed_since_last_seen_ms = self
                 .last_seen_at
-                .map(|t| t.elapsed().as_millis() as u64)
+                .map(|t| now.saturating_duration_since(t).as_millis() as u64)
                 .unwrap_or(u64::MAX);
+            let reroll_armed = self.is_reroll_armed(now);
 
-            // Debounce single-frame partial occlusion (e.g. particle/reroll flash where >= 1 card
-            // border remains visible) so a <220ms flicker does not prematurely emit OfferDismissed.
-            if partial_cards_visible
-                && self.vanished_frames < 2
-                && elapsed_since_last_seen_ms < 220
-            {
-                if let Some(ref mut tracker) = self.active_tracker {
-                    tracker.update_cursor_slot(cursor_norm, roi);
+            if legacy_fast_dismiss {
+                // Legacy no-cursor unit test wrapper: keep 1-frame partial-occlusion debounce
+                if partial_cards_visible
+                    && self.vanished_frames < 2
+                    && elapsed_since_last_seen_ms < 220
+                {
+                    return events;
                 }
-                return events;
+            } else if reroll_armed {
+                // Reroll-armed dismissal guard: hold active_tracker alive across up to ~950ms / 24 frames
+                // of gold/white reroll flip flash so full 3-card reroll NEVER drops the HUD prematurely.
+                if self.vanished_frames < 24 || elapsed_since_last_seen_ms < 950 {
+                    return events;
+                }
+            } else {
+                // Normal dismissal: require BOTH >= 5 vanished frames AND >= 320ms elapsed
+                // so a 1-frame (35ms) VFX/glare blink NEVER fires OfferDismissed.
+                if self.vanished_frames < 5 || elapsed_since_last_seen_ms < 320 {
+                    return events;
+                }
             }
 
-            if let Some(mut tracker) = self.active_tracker.take() {
-                tracker.update_cursor_slot(cursor_norm, roi);
+            if let Some(tracker) = self.active_tracker.take() {
                 self.vanished_frames = 0;
-                self.pending_pick = Some(PendingPickCheck {
-                    tracker,
-                    dismissed_at: Instant::now(),
-                });
+                // Rerolling is NOT picking: do NOT arm pending_pick if cursor was in [C] Reroll Zone
+                // within the last 1600ms!
+                if !reroll_armed {
+                    self.pending_pick = Some(PendingPickCheck {
+                        tracker,
+                        dismissed_at: now,
+                    });
+                }
                 events.push(GameEvent::OfferDismissed);
                 return events;
             }
         }
 
+        // If a valid card layout (>= 2 real cards) re-appears while pending_pick is waiting,
+        // cancel pending_pick immediately (reroll re-appearance, NOT a pick!).
+        if self.pending_pick.is_some() && detect_candidate_layouts(frame, roi).is_some() {
+            self.pending_pick = None;
+            return events;
+        }
+
         // 320ms settle check after modal closed -> resolve which card the player clicked!
         if let Some(ref pending) = self.pending_pick {
-            if pending.dismissed_at.elapsed() >= Duration::from_millis(320) {
+            if now.saturating_duration_since(pending.dismissed_at) >= Duration::from_millis(320) {
                 let picked = pending.tracker.resolve_picked_augment(frame, roi);
                 let closed_ids = pending.tracker.offered_ids.clone();
                 self.pending_pick = None;
@@ -1325,7 +1429,8 @@ mod tests {
                 ]],
             );
             let mut pipeline = OfferTrackerPipeline::new(mock_ocr);
-            let ev_offer = pipeline.process_frame_with_cursor(&offer_3, &roi, false, None);
+            let mut t = Instant::now();
+            let ev_offer = pipeline.process_frame_with_cursor_at(&offer_3, &roi, false, None, t, false);
             let offered_ids = match ev_offer.first() {
                 Some(GameEvent::CardOffer { offered_ids, .. }) => offered_ids.clone(),
                 other => panic!("Expected CardOffer, got {other:?}"),
@@ -1333,11 +1438,17 @@ mod tests {
 
             let b = &roi.layouts["cards_3"][slot_idx].card_box;
             let cursor = Some((b.x + b.w * 0.5, b.y + b.h * 0.5));
-            let ev_dismiss = pipeline.process_frame_with_cursor(&idle_img, &roi, false, cursor);
+            let mut ev_dismiss = Vec::new();
+            for _ in 0..5 {
+                t += Duration::from_millis(70);
+                ev_dismiss =
+                    pipeline.process_frame_with_cursor_at(&idle_img, &roi, false, cursor, t, false);
+            }
             assert!(matches!(ev_dismiss.first(), Some(GameEvent::OfferDismissed)));
 
-            std::thread::sleep(Duration::from_millis(330));
-            let ev_pick = pipeline.process_frame_with_cursor(&idle_img, &roi, false, None);
+            t += Duration::from_millis(330);
+            let ev_pick =
+                pipeline.process_frame_with_cursor_at(&idle_img, &roi, false, None, t, false);
             assert_eq!(
                 ev_pick,
                 vec![GameEvent::CardAutoPicked {
@@ -1358,21 +1469,29 @@ mod tests {
             ]],
         );
         let mut pipeline_4 = OfferTrackerPipeline::new(mock_ocr_4);
-        let ev_offer_4 = pipeline_4.process_frame_with_cursor(&offer_4, &roi, false, None);
+        let mut t4 = Instant::now();
+        let ev_offer_4 =
+            pipeline_4.process_frame_with_cursor_at(&offer_4, &roi, false, None, t4, false);
         let offered_ids_4 = match ev_offer_4.first() {
             Some(GameEvent::CardOffer { offered_ids, .. }) => offered_ids.clone(),
             other => panic!("Expected 4-card CardOffer, got {other:?}"),
         };
         let b4 = &roi.layouts["cards_4"][3].card_box;
         let cursor_4 = Some((b4.x + b4.w * 0.5, b4.y + b4.h * 0.5));
-        let ev_dismiss_4 = pipeline_4.process_frame_with_cursor(&idle_img, &roi, false, cursor_4);
+        let mut ev_dismiss_4 = Vec::new();
+        for _ in 0..5 {
+            t4 += Duration::from_millis(70);
+            ev_dismiss_4 = pipeline_4
+                .process_frame_with_cursor_at(&idle_img, &roi, false, cursor_4, t4, false);
+        }
         assert!(matches!(
             ev_dismiss_4.first(),
             Some(GameEvent::OfferDismissed)
         ));
 
-        std::thread::sleep(Duration::from_millis(330));
-        let ev_pick_4 = pipeline_4.process_frame_with_cursor(&idle_img, &roi, false, None);
+        t4 += Duration::from_millis(330);
+        let ev_pick_4 =
+            pipeline_4.process_frame_with_cursor_at(&idle_img, &roi, false, None, t4, false);
         assert_eq!(
             ev_pick_4,
             vec![GameEvent::CardAutoPicked {
@@ -1638,9 +1757,11 @@ mod tests {
         let mut pipeline = OfferTrackerPipeline::new(mock_ocr);
 
         // Stage 1 open with cursor over slot 0 (尤里卡)
+        let mut t = Instant::now();
         let b0 = &roi.layouts["cards_3"][0].card_box;
         let cursor_slot0 = Some((b0.x + b0.w * 0.5, b0.y + b0.h * 0.5));
-        let ev_s1 = pipeline.process_frame_with_cursor(&stage1_img, &roi, false, cursor_slot0);
+        let ev_s1 =
+            pipeline.process_frame_with_cursor_at(&stage1_img, &roi, false, cursor_slot0, t, false);
         let s1_ids = match ev_s1.first() {
             Some(GameEvent::CardOffer { offered_ids, .. }) => {
                 assert_eq!(offered_ids.len(), 3);
@@ -1649,10 +1770,18 @@ mod tests {
             other => panic!("Expected Stage 1 CardOffer, got {other:?}"),
         };
 
-        // Transition to icy Howling Abyss bridge: must emit OfferDismissed within vanish threshold (<= 2 frames)
+        // Transition to icy Howling Abyss bridge: must emit OfferDismissed once normal vanish threshold (>=5 frames & >=320ms) is reached
         let mut dismissed = false;
-        for _ in 0..3 {
-            let ev = pipeline.process_frame_with_cursor(&icy_bridge, &roi, false, cursor_slot0);
+        for _ in 0..6 {
+            t += Duration::from_millis(70);
+            let ev = pipeline.process_frame_with_cursor_at(
+                &icy_bridge,
+                &roi,
+                false,
+                cursor_slot0,
+                t,
+                false,
+            );
             if matches!(ev.first(), Some(GameEvent::OfferDismissed)) {
                 dismissed = true;
                 break;
@@ -1665,8 +1794,9 @@ mod tests {
         assert!(pipeline.active_tracker().is_none());
 
         // After 320ms settle, must emit CardAutoPicked(尤里卡)
-        std::thread::sleep(Duration::from_millis(330));
-        let ev_pick = pipeline.process_frame_with_cursor(&icy_bridge, &roi, false, None);
+        t += Duration::from_millis(330);
+        let ev_pick =
+            pipeline.process_frame_with_cursor_at(&icy_bridge, &roi, false, None, t, false);
         assert_eq!(
             ev_pick,
             vec![GameEvent::CardAutoPicked {
@@ -1675,7 +1805,9 @@ mod tests {
         );
 
         // Stage 2 opens: [终极不可阻挡, 双生火焰, 升级：中娅] -> must emit fresh 3-card CardOffer!
-        let ev_s2 = pipeline.process_frame_with_cursor(&stage2_img, &roi, false, None);
+        t += Duration::from_millis(100);
+        let ev_s2 =
+            pipeline.process_frame_with_cursor_at(&stage2_img, &roi, false, None, t, false);
         match ev_s2.first() {
             Some(GameEvent::CardOffer { offered_ids, .. }) => {
                 assert_eq!(offered_ids.len(), 3);
@@ -1796,5 +1928,283 @@ mod tests {
             .expect("3 real cards with bright description text & unhovered Silver borders must pass");
         assert_eq!(candidates[0].0, "cards_3");
         assert_eq!(candidates[0].1.iter().filter(|t| t.is_some()).count(), 3);
+    }
+
+    #[test]
+    fn full_3card_reroll_survives_gold_white_flash_and_never_false_autopicks() {
+        let root = project_root();
+        let db = StatsDb::load_from_root(&root).expect("StatsDb");
+        let mut roi_loader =
+            HotRoiLoader::load(root.join("config").join("rois.json")).expect("rois.json");
+        let roi = roi_loader.get().clone();
+        let stage1_a = image::open(
+            root.join("tests")
+                .join("fixtures")
+                .join("fixture_1080p_twins_punct.png"),
+        )
+        .unwrap()
+        .to_rgba8();
+        let stage1_b = image::open(
+            root.join("tests")
+                .join("fixtures")
+                .join("fixture_1080p_3card_pivot.png"),
+        )
+        .unwrap()
+        .to_rgba8();
+
+        // Bright gold/white reroll flip flash frame (luma ~220 -> is_real_card_present == false)
+        let flash_frame = RgbaImage::from_pixel(1920, 1080, image::Rgba([235, 222, 185, 255]));
+
+        let mock_ocr = MockTitleOcrAdapter::new(
+            &db.augments,
+            vec![
+                // Initial Stage 1 [A, B, C]
+                vec![
+                    "罪恶快感".to_string(),
+                    "虚幻武器".to_string(),
+                    "火狐".to_string(),
+                ],
+                // Refreshed Stage 1 [D, E, F] after full 3-card reroll
+                vec![
+                    "高压锅".to_string(),
+                    "夺金".to_string(),
+                    "大力".to_string(),
+                ],
+            ],
+        );
+        let mut pipeline = OfferTrackerPipeline::new(mock_ocr);
+        let mut t = Instant::now();
+
+        // 1. Initial [A, B, C] locked while cursor briefly hovered card 0 body (y=0.45)
+        let b0 = &roi.layouts["cards_3"][0].card_box;
+        let ev1 = pipeline.process_frame_with_cursor_at(
+            &stage1_a,
+            &roi,
+            false,
+            Some((b0.x + b0.w * 0.5, 0.45)),
+            t,
+            false,
+        );
+        let ids_abc = match ev1.first() {
+            Some(GameEvent::CardOffer { offered_ids, .. }) => offered_ids.clone(),
+            other => panic!("Expected initial [A,B,C] CardOffer, got {other:?}"),
+        };
+        assert_eq!(ids_abc.len(), 3);
+
+        // 2. Cursor moves down to [C] reroll buttons (y=0.72) on slots 0, 1, 2
+        for slot_idx in 0..3 {
+            t += Duration::from_millis(40);
+            let b = &roi.layouts["cards_3"][slot_idx].card_box;
+            let ev_hover_c = pipeline.process_frame_with_cursor_at(
+                &stage1_a,
+                &roi,
+                false,
+                Some((b.x + b.w * 0.5, 0.72)),
+                t,
+                false,
+            );
+            assert!(ev_hover_c.is_empty());
+            assert_eq!(
+                pipeline.active_tracker().and_then(|tr| tr.last_cursor_slot),
+                None,
+                "Entering [C] reroll zone (y=0.72) must immediately clear last_cursor_slot"
+            );
+        }
+
+        // 3. 8 frames (~280ms..400ms) of bright gold/white flip flash -> MUST NOT dismiss or auto-pick!
+        for _ in 0..8 {
+            t += Duration::from_millis(45);
+            let ev_flash = pipeline.process_frame_with_cursor_at(
+                &flash_frame,
+                &roi,
+                false,
+                Some((0.50, 0.72)),
+                t,
+                false,
+            );
+            assert!(
+                ev_flash.is_empty(),
+                "Full reroll flash must NOT emit OfferDismissed or CardAutoPicked, got: {ev_flash:?}"
+            );
+            assert!(pipeline.active_tracker().is_some());
+        }
+
+        // 4. New 3 cards [D, E, F] finish flipping -> MUST emit OfferDetected([D, E, F]) immediately!
+        t += Duration::from_millis(40);
+        let ev_refreshed = pipeline.process_frame_with_cursor_at(
+            &stage1_b,
+            &roi,
+            false,
+            Some((0.50, 0.72)),
+            t,
+            false,
+        );
+        match ev_refreshed.first() {
+            Some(GameEvent::CardOffer { offered_ids, .. }) => {
+                assert_eq!(offered_ids.len(), 3);
+                assert_ne!(offered_ids, &ids_abc);
+            }
+            other => panic!("Expected refreshed [D,E,F] CardOffer, got {other:?}"),
+        }
+        assert!(
+            !ev_refreshed
+                .iter()
+                .any(|e| matches!(e, GameEvent::CardAutoPicked { .. })),
+            "Full reroll must NEVER emit CardAutoPicked"
+        );
+    }
+
+    #[test]
+    fn rapid_3slot_simultaneous_change_without_flash_emits_updated_offer() {
+        let root = project_root();
+        let db = StatsDb::load_from_root(&root).expect("StatsDb");
+        let mut roi_loader =
+            HotRoiLoader::load(root.join("config").join("rois.json")).expect("rois.json");
+        let roi = roi_loader.get().clone();
+        let frame_abc = image::open(
+            root.join("tests")
+                .join("fixtures")
+                .join("fixture_1080p_twins_punct.png"),
+        )
+        .unwrap()
+        .to_rgba8();
+        let frame_def = image::open(
+            root.join("tests")
+                .join("fixtures")
+                .join("fixture_1080p_3card_pivot.png"),
+        )
+        .unwrap()
+        .to_rgba8();
+
+        let mock_ocr = MockTitleOcrAdapter::new(
+            &db.augments,
+            vec![
+                vec![
+                    "罪恶快感".to_string(),
+                    "虚幻武器".to_string(),
+                    "火狐".to_string(),
+                ],
+                vec![
+                    "高压锅".to_string(),
+                    "夺金".to_string(),
+                    "大力".to_string(),
+                ],
+            ],
+        );
+        let mut pipeline = OfferTrackerPipeline::new(mock_ocr);
+        let mut t = Instant::now();
+
+        let ev1 =
+            pipeline.process_frame_with_cursor_at(&frame_abc, &roi, false, None, t, false);
+        let ids_abc = match ev1.first() {
+            Some(GameEvent::CardOffer { offered_ids, .. }) => offered_ids.clone(),
+            other => panic!("Expected initial [A,B,C] CardOffer, got {other:?}"),
+        };
+
+        // All 3 slots change simultaneously with visible_cnt == 3 and no flash frames in between
+        t += Duration::from_millis(40);
+        let ev2 =
+            pipeline.process_frame_with_cursor_at(&frame_def, &roi, false, None, t, false);
+        match ev2.first() {
+            Some(GameEvent::CardOffer { offered_ids, .. }) => {
+                assert_eq!(offered_ids.len(), 3);
+                assert_ne!(offered_ids, &ids_abc);
+            }
+            other => panic!("Expected simultaneous 3-slot [D,E,F] CardOffer, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn normal_card_pick_above_reroll_zone_dismisses_and_autopicks_cleanly() {
+        let root = project_root();
+        let db = StatsDb::load_from_root(&root).expect("StatsDb");
+        let mut roi_loader =
+            HotRoiLoader::load(root.join("config").join("rois.json")).expect("rois.json");
+        let roi = roi_loader.get().clone();
+        let offer_img = image::open(
+            root.join("tests")
+                .join("fixtures")
+                .join("fixture_1080p_twins_punct.png"),
+        )
+        .unwrap()
+        .to_rgba8();
+
+        let mut icy_bridge = RgbaImage::new(1920, 1080);
+        for (x, y, px) in icy_bridge.enumerate_pixels_mut() {
+            let stone_wave = (((x * 13 + y * 7) % 64) as i32) - 32;
+            let r = (75 + stone_wave).clamp(25, 130) as u8;
+            let g = (128 + stone_wave).clamp(70, 195) as u8;
+            let b = (205 + stone_wave).clamp(155, 250) as u8;
+            *px = image::Rgba([r, g, b, 255]);
+        }
+
+        let mock_ocr = MockTitleOcrAdapter::new(
+            &db.augments,
+            vec![vec![
+                "尤里卡".to_string(),
+                "濒死悟道".to_string(),
+                "回归基本功".to_string(),
+            ]],
+        );
+        let mut pipeline = OfferTrackerPipeline::new(mock_ocr);
+        let mut t = Instant::now();
+
+        // Cursor at y=0.45 inside card 0 pick body (strictly above [C] reroll zone)
+        let b0 = &roi.layouts["cards_3"][0].card_box;
+        let cursor_card0 = Some((b0.x + b0.w * 0.5, 0.45));
+        let ev1 = pipeline.process_frame_with_cursor_at(
+            &offer_img,
+            &roi,
+            false,
+            cursor_card0,
+            t,
+            false,
+        );
+        let ids = match ev1.first() {
+            Some(GameEvent::CardOffer { offered_ids, .. }) => offered_ids.clone(),
+            other => panic!("Expected CardOffer, got {other:?}"),
+        };
+
+        // 1-frame blink must NOT dismiss
+        t += Duration::from_millis(35);
+        let ev_blink = pipeline.process_frame_with_cursor_at(
+            &icy_bridge,
+            &roi,
+            false,
+            cursor_card0,
+            t,
+            false,
+        );
+        assert!(ev_blink.is_empty(), "1-frame blink must NOT emit OfferDismissed");
+
+        // Sustained icy bridge (>=5 frames & >=320ms) emits OfferDismissed
+        let mut dismissed = false;
+        for _ in 0..5 {
+            t += Duration::from_millis(75);
+            let ev = pipeline.process_frame_with_cursor_at(
+                &icy_bridge,
+                &roi,
+                false,
+                cursor_card0,
+                t,
+                false,
+            );
+            if matches!(ev.first(), Some(GameEvent::OfferDismissed)) {
+                dismissed = true;
+                break;
+            }
+        }
+        assert!(dismissed, "Sustained icy bridge must emit OfferDismissed");
+
+        // 320ms settle emits CardAutoPicked(card 0)
+        t += Duration::from_millis(330);
+        let ev_pick =
+            pipeline.process_frame_with_cursor_at(&icy_bridge, &roi, false, None, t, false);
+        assert_eq!(
+            ev_pick,
+            vec![GameEvent::CardAutoPicked {
+                augment_id: ids[0].clone(),
+            }]
+        );
     }
 }

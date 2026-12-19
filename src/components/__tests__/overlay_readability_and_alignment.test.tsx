@@ -210,10 +210,13 @@ describe('CardsHud 2-of-3 physical slot alignment', () => {
 });
 
 describe('TacticsDrawer synergy visibility & track core items', () => {
-  it('renders synergy driver banner in 实时出装 tab', () => {
+  it('shows honest baseline state before picking augments (ownedAugments = [])', () => {
+    const baselineProjection = makeProjection();
+    baselineProjection.state.ownedAugments = [];
+
     const html = renderToStaticMarkup(
       <TacticsDrawer
-        projection={makeProjection()}
+        projection={baselineProjection}
         catalog={emptyCatalog}
         defaultTab="items"
         onSelectHero={vi.fn()}
@@ -225,10 +228,40 @@ describe('TacticsDrawer synergy visibility & track core items', () => {
     );
 
     expect(html).toContain('data-testid="synergy-driver-banner"');
-    expect(html).toContain('海克斯 × 流派驱动');
+    expect(html).toContain('data-testid="synergy-baseline-badge"');
+    expect(html).toContain('待选海克斯 · 基础推荐出装（选牌后自动根据海克斯变阵）');
+    expect(html).not.toContain('已随海克斯实时变阵');
+    expect(html).not.toContain('⚡海克斯联动');
+  });
+
+  it('renders active synergy driver banner, removable pill, and core item boost after picking augment', () => {
+    const activeProjection = makeProjection();
+    activeProjection.state.ownedAugments = [
+      { id: '1030', name: '尤里卡', rarity: 'prismatic' },
+    ];
+
+    const html = renderToStaticMarkup(
+      <TacticsDrawer
+        projection={activeProjection}
+        catalog={emptyCatalog}
+        defaultTab="items"
+        onSelectHero={vi.fn()}
+        onSetBand={vi.fn()}
+        onSelectTrack={vi.fn()}
+        onLockAugment={vi.fn()}
+        onRemoveAugment={vi.fn()}
+      />,
+    );
+
+    expect(html).toContain('data-testid="synergy-driver-banner"');
+    expect(html).toContain('data-testid="synergy-active-badge"');
+    expect(html).toContain('⚡ 已随海克斯实时变阵');
     expect(html).toContain('流派：技能急速流');
     expect(html).toContain('已拿：尤里卡');
+    expect(html).toContain('aria-label="移除 尤里卡"');
     expect(html).toContain('联动「尤里卡」× 技能急速流 · 高法强转急速');
+    expect(html).toContain('data-testid="core-item-synergy-tag"');
+    expect(html).toContain('⚡海克斯联动');
   });
 
   it('renders track core items strip and quick-pick bar in 海克斯流派 tab', () => {
@@ -246,7 +279,7 @@ describe('TacticsDrawer synergy visibility & track core items', () => {
     );
 
     expect(html).toContain('data-testid="tracks-quick-pick-bar"');
-    expect(html).toContain('本轮候选 · 点击秒锁');
+    expect(html).toContain('本轮候选 · 点击秒锁（立即锁入并重算出装）');
     expect(html).toContain('data-testid="track-core-items-haste-mage"');
     expect(html).toContain('流派核心出装');
     expect(html).toContain('灭世者的死亡之帽');

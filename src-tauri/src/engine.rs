@@ -698,6 +698,639 @@ fn is_item_compatible_with_profile(
     }
 }
 
+struct AugmentMechanicSynergy<'a> {
+    boosts: Vec<String>,
+    label: Option<(&'a str, &'static str)>,
+    zhonya_flex_override: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn derive_augment_mechanic_synergies<'a>(
+    owned_augments: &[String],
+    hero_id: &str,
+    hero_base_profile: DamageProfile,
+    hero_is_melee: Option<bool>,
+    hero_default_items: &[String],
+    owns_back_to_basics: bool,
+    has_locked_track: bool,
+    blocked_item_set: &HashSet<String>,
+    db: &'a StatsDb,
+) -> AugmentMechanicSynergy<'a> {
+    let mut mechanic_candidates: Vec<&'static str> = Vec::new();
+    let mut label: Option<(&'a str, &'static str)> = None;
+    let mut zhonya_flex_override = false;
+
+    if owned_augments.is_empty() {
+        return AugmentMechanicSynergy {
+            boosts: Vec::new(),
+            label: None,
+            zhonya_flex_override: false,
+        };
+    }
+
+    let is_ad_marksman = hero_base_profile == DamageProfile::Ad
+        && (hero_is_melee == Some(false)
+            || hero_default_items.iter().any(|id| {
+                matches!(
+                    id.as_str(),
+                    "3031" | "3032" | "3094" | "3085" | "3124" | "3046"
+                )
+            }));
+    let is_ad_assassin = hero_base_profile == DamageProfile::Ad
+        && !is_ad_marksman
+        && hero_default_items.iter().any(|id| {
+            matches!(
+                id.as_str(),
+                "6692" | "6676" | "6694" | "3142" | "126697" | "6696" | "3179" | "3814"
+            )
+        });
+    let is_enchanter = hero_base_profile == DamageProfile::Ap
+        && hero_default_items.iter().any(|id| {
+            matches!(
+                id.as_str(),
+                "6617" | "3504" | "3107" | "6620" | "3222" | "2065" | "3011" | "6616"
+            )
+        });
+
+    let contains_any = |text: &str, patterns: &[&str]| patterns.iter().any(|p| text.contains(p));
+
+    for owned_aug in owned_augments {
+        let aug_meta = db.augments.get(owned_aug);
+        let aug_name = aug_meta
+            .map(|m| m.name.as_str())
+            .unwrap_or("海克斯");
+        let aug_desc = aug_meta.map(|m| m.desc.as_str()).unwrap_or("");
+        let mut matched_explicit = false;
+
+        // 1) Upgrade: Zhonya (1318) -> strongly boost 3157 for AP, flex for others
+        if owned_aug == "1318"
+            || aug_name.contains("中娅")
+            || aug_desc.contains("中娅")
+            || aug_desc.contains("金身")
+        {
+            matched_explicit = true;
+            if hero_base_profile == DamageProfile::Ap {
+                mechanic_candidates.push("3157");
+            } else {
+                zhonya_flex_override = true;
+            }
+            if label.is_none() {
+                label = Some((aug_name, "中娅金身联动"));
+            }
+        }
+
+        // 2) Back to Basics (1004 / sealing ultimate) -> promote non-ult core items
+        if owned_aug == "1004"
+            || aug_name.contains("回归基本功")
+            || aug_desc.contains("不能使用你的终极技能")
+        {
+            matched_explicit = true;
+            match hero_base_profile {
+                DamageProfile::Ap => {
+                    mechanic_candidates.extend_from_slice(&["6655", "2503", "4645", "3100"]);
+                }
+                DamageProfile::Ad => {
+                    mechanic_candidates.extend_from_slice(&["6692", "3078", "3161"]);
+                }
+                DamageProfile::Tank => {
+                    mechanic_candidates.extend_from_slice(&["3068", "6662", "3110"]);
+                }
+            }
+            if label.is_none() {
+                label = Some((aug_name, "小技能特化（已剔除大招装）"));
+            }
+        }
+
+        // 3) Eureka (1030, AP-to-Haste conversion) -> high-AP raw stat cores
+        if (owned_aug == "1030" || aug_name.contains("尤里卡"))
+            && hero_base_profile == DamageProfile::Ap
+        {
+            matched_explicit = true;
+            mechanic_candidates.extend_from_slice(&["2503", "3089", "6655", "4645"]);
+            if label.is_none() {
+                label = Some((aug_name, "高法强转急速"));
+            }
+        }
+
+        // 4) Twin Flame (1415) / Infernal Conduit (1045) / Pressure Cooker (2102)
+        if owned_aug == "1415"
+            || aug_name.contains("双生火焰")
+            || owned_aug == "1045"
+            || aug_name.contains("炼狱导管")
+        {
+            matched_explicit = true;
+            match hero_base_profile {
+                DamageProfile::Ap => {
+                    mechanic_candidates.extend_from_slice(&["2503", "6653", "3116"]);
+                    if label.is_none() {
+                        label = Some((aug_name, "双生灼烧联动"));
+                    }
+                }
+                DamageProfile::Ad => {
+                    mechanic_candidates.extend_from_slice(&["3071", "6694", "6333"]);
+                    if label.is_none() {
+                        label = Some((aug_name, "破甲持续联动"));
+                    }
+                }
+                DamageProfile::Tank => {
+                    mechanic_candidates.extend_from_slice(&["3068", "2502", "8020"]);
+                    if label.is_none() {
+                        label = Some((aug_name, "灼烧坦度联动"));
+                    }
+                }
+            }
+        } else if owned_aug == "2102" {
+            matched_explicit = true;
+            match hero_base_profile {
+                DamageProfile::Tank => {
+                    mechanic_candidates.extend_from_slice(&["6664", "3068", "2502", "3084"]);
+                    if label.is_none() {
+                        label = Some((aug_name, "贴脸灼烧"));
+                    }
+                }
+                DamageProfile::Ap => {
+                    mechanic_candidates.extend_from_slice(&["6653", "2503"]);
+                    if label.is_none() {
+                        label = Some((aug_name, "持续灼烧"));
+                    }
+                }
+                DamageProfile::Ad => {
+                    mechanic_candidates.extend_from_slice(&["3071", "6333"]);
+                    if label.is_none() {
+                        label = Some((aug_name, "贴脸持续输出"));
+                    }
+                }
+            }
+        }
+
+        // 5) Upgrade: Sheen (1996) / Spellblade augments
+        if owned_aug == "1996" || aug_name.contains("耀光") || aug_desc.contains("咒刃") {
+            matched_explicit = true;
+            match hero_base_profile {
+                DamageProfile::Ap => mechanic_candidates.extend_from_slice(&["3100", "4645", "3089"]),
+                DamageProfile::Ad => mechanic_candidates.extend_from_slice(&["3078", "3161", "6610"]),
+                DamageProfile::Tank => mechanic_candidates.extend_from_slice(&["6662", "3068", "3075"]),
+            }
+            if label.is_none() {
+                label = Some((aug_name, "咒刃强化联动"));
+            }
+        }
+
+        // 6) Upgrade: Infinity Edge (1336) / Upgrade: Collector (1320)
+        if (owned_aug == "1336" || aug_name.contains("无尽之刃"))
+            && hero_base_profile == DamageProfile::Ad
+        {
+            matched_explicit = true;
+            mechanic_candidates.extend_from_slice(&["3031", "6676", "3036"]);
+            if label.is_none() {
+                label = Some((aug_name, "无尽暴击强化"));
+            }
+        }
+        if (owned_aug == "1320" || aug_name.contains("收集者"))
+            && hero_base_profile == DamageProfile::Ad
+        {
+            matched_explicit = true;
+            mechanic_candidates.extend_from_slice(&["6676", "3031", "3036"]);
+            if label.is_none() {
+                label = Some((aug_name, "收集者处决联动"));
+            }
+        }
+
+        // 7) Spell Crit (3123 / 1048 珠光护手)
+        if owned_aug == "3123" || owned_aug == "1048" || aug_desc.contains("技能可以暴击") {
+            matched_explicit = true;
+            match hero_base_profile {
+                DamageProfile::Ap => {
+                    mechanic_candidates.extend_from_slice(&["4645", "3089", "3135"]);
+                    if label.is_none() {
+                        label = Some((aug_name, "法爆斩杀联动"));
+                    }
+                }
+                DamageProfile::Ad => {
+                    mechanic_candidates.extend_from_slice(&["3031", "3161", "6676"]);
+                    if label.is_none() {
+                        label = Some((aug_name, "技能暴击联动"));
+                    }
+                }
+                DamageProfile::Tank => {
+                    mechanic_candidates.extend_from_slice(&["3068", "3075", "6665"]);
+                    if label.is_none() {
+                        label = Some((aug_name, "暴击反打联动"));
+                    }
+                }
+            }
+        }
+
+        // 8) Ultimate Unstoppable (1112) / Ultimate Revolution (1349) / Ult-haste
+        if !owns_back_to_basics
+            && (matches!(owned_aug.as_str(), "1112" | "1349" | "1088" | "1058")
+                || aug_name.contains("终极不可阻挡")
+                || aug_name.contains("终极唤醒"))
+        {
+            matched_explicit = true;
+            match hero_base_profile {
+                DamageProfile::Ap => {
+                    mechanic_candidates.extend_from_slice(&["3118", "4628", "3157"]);
+                }
+                DamageProfile::Ad => {
+                    mechanic_candidates.extend_from_slice(&["6696", "3161", "6694"]);
+                }
+                DamageProfile::Tank => {
+                    mechanic_candidates.extend_from_slice(&["3190", "3110", "3107"]);
+                }
+            }
+            if label.is_none() {
+                label = Some((aug_name, "大招刷新联动"));
+            }
+        }
+
+        // 9) Near-Death Enlightenment (2107 濒死悟道) -> clutch sustain
+        if owned_aug == "2107" || aug_name.contains("濒死悟道") {
+            matched_explicit = true;
+            match hero_base_profile {
+                DamageProfile::Ap => {
+                    mechanic_candidates.extend_from_slice(&["4633", "3157", "6653"]);
+                }
+                DamageProfile::Ad => {
+                    mechanic_candidates.extend_from_slice(&["6610", "3053", "6333"]);
+                }
+                DamageProfile::Tank => {
+                    mechanic_candidates.extend_from_slice(&["3065", "3083", "2501"]);
+                }
+            }
+            if label.is_none() {
+                label = Some((aug_name, "绝境反打续航"));
+            }
+        }
+
+        // 10) Steel Your Heart (1152) / Tank Engine (1353) / HP-stacking augments
+        if (matches!(owned_aug.as_str(), "1152" | "1353" | "1041" | "1063")
+            || aug_name.contains("钢化你心")
+            || aug_name.contains("坦克引擎"))
+            && (hero_base_profile == DamageProfile::Tank || hero_is_melee == Some(true))
+        {
+            matched_explicit = true;
+            mechanic_candidates.extend_from_slice(&["3084", "2501", "6665"]);
+            if label.is_none() {
+                label = Some((aug_name, "叠血巨坦联动"));
+            }
+        }
+
+        // Comprehensive semantic mechanic rules across all 238 augments
+        if !matched_explicit {
+            // a) Burn / DoT / Fire / Poison
+            if contains_any(
+                aug_name,
+                &["灼烧", "燃烧", "火焰", "炼狱", "腐蚀", "引燃"],
+            ) || contains_any(
+                aug_desc,
+                &["灼烧", "燃烧", "火焰", "炼狱", "腐蚀", "引燃", "持续魔法", "周围敌人"],
+            ) {
+                match hero_base_profile {
+                    DamageProfile::Ap => {
+                        mechanic_candidates.extend_from_slice(&["2503", "6653", "3116"]);
+                        if label.is_none() {
+                            label = Some((aug_name, "灼烧持续联动"));
+                        }
+                    }
+                    DamageProfile::Ad => {
+                        mechanic_candidates.extend_from_slice(&["3071", "6694", "6333"]);
+                        if label.is_none() {
+                            label = Some((aug_name, "破甲持续联动"));
+                        }
+                    }
+                    DamageProfile::Tank => {
+                        mechanic_candidates.extend_from_slice(&["3068", "2502", "8020"]);
+                        if label.is_none() {
+                            label = Some((aug_name, "灼烧坦度联动"));
+                        }
+                    }
+                }
+            }
+            // b) Crit / Spell-Crit / Execute
+            else if contains_any(aug_name, &["暴击", "珠光", "无尽", "收集", "斩杀", "处决"])
+                || contains_any(aug_desc, &["暴击", "珠光", "无尽", "收集", "斩杀", "处决"])
+            {
+                match hero_base_profile {
+                    DamageProfile::Ap => {
+                        mechanic_candidates.extend_from_slice(&["4645", "3089", "3135"]);
+                        if label.is_none() {
+                            label = Some((aug_name, "法爆斩杀联动"));
+                        }
+                    }
+                    DamageProfile::Ad if is_ad_marksman => {
+                        mechanic_candidates.extend_from_slice(&["3031", "6676", "3036"]);
+                        if label.is_none() {
+                            label = Some((aug_name, "暴击处决联动"));
+                        }
+                    }
+                    DamageProfile::Ad => {
+                        mechanic_candidates.extend_from_slice(&["6676", "126697", "6694"]);
+                        if label.is_none() {
+                            label = Some((aug_name, "穿甲处决联动"));
+                        }
+                    }
+                    DamageProfile::Tank => {
+                        mechanic_candidates.extend_from_slice(&["3068", "3075", "6665"]);
+                        if label.is_none() {
+                            label = Some((aug_name, "暴击反制联动"));
+                        }
+                    }
+                }
+            }
+            // c) Ability Haste / Cooldown / Cast-Spam / Mana
+            else if contains_any(
+                aug_name,
+                &["技能急速", "冷却", "面包与", "施放技能", "法力", "蓝量", "魔宗", "炽天使"],
+            ) || contains_any(
+                aug_desc,
+                &["技能急速", "冷却", "面包与", "施放技能", "法力", "蓝量", "魔宗", "炽天使"],
+            ) {
+                let is_mana = contains_any(aug_name, &["法力", "蓝量", "魔宗", "炽天使"])
+                    || contains_any(aug_desc, &["法力", "蓝量", "魔宗", "炽天使"]);
+                if is_mana {
+                    match hero_base_profile {
+                        DamageProfile::Ap => {
+                            mechanic_candidates.extend_from_slice(&["3003", "2503", "3089"]);
+                        }
+                        DamageProfile::Ad => {
+                            mechanic_candidates.extend_from_slice(&["3004", "3078", "3161"]);
+                        }
+                        DamageProfile::Tank => {
+                            mechanic_candidates.extend_from_slice(&["3110", "3065", "6662"]);
+                        }
+                    }
+                    if label.is_none() {
+                        label = Some((aug_name, "法力转化联动"));
+                    }
+                } else {
+                    match hero_base_profile {
+                        DamageProfile::Ap => {
+                            mechanic_candidates.extend_from_slice(&["2503", "4629", "3100"]);
+                        }
+                        DamageProfile::Ad => {
+                            mechanic_candidates.extend_from_slice(&["3161", "3071", "6692"]);
+                        }
+                        DamageProfile::Tank => {
+                            mechanic_candidates.extend_from_slice(&["3110", "3065", "6662"]);
+                        }
+                    }
+                    if label.is_none() {
+                        label = Some((aug_name, "高频技能联动"));
+                    }
+                }
+            }
+            // d) Ultimate Empower
+            else if !owns_back_to_basics
+                && (contains_any(aug_name, &["终极", "大招"])
+                    || contains_any(aug_desc, &["终极", "大招"]))
+            {
+                match hero_base_profile {
+                    DamageProfile::Ap => {
+                        mechanic_candidates.extend_from_slice(&["3118", "4628", "3157"]);
+                    }
+                    DamageProfile::Ad => {
+                        mechanic_candidates.extend_from_slice(&["6696", "3161", "6694"]);
+                    }
+                    DamageProfile::Tank => {
+                        mechanic_candidates.extend_from_slice(&["3190", "3110", "3107"]);
+                    }
+                }
+                if label.is_none() {
+                    label = Some((aug_name, "大招刷新联动"));
+                }
+            }
+            // e) Attack Speed / On-Hit / Range / Multi-Hit
+            else if contains_any(
+                aug_name,
+                &["攻击速度", "攻速", "攻击特效", "普攻", "射程", "瞄准镜", "闪电", "双刀", "台风"],
+            ) || contains_any(
+                aug_desc,
+                &["攻击速度", "攻速", "攻击特效", "普攻", "射程", "瞄准镜", "闪电", "双刀", "台风"],
+            ) {
+                match hero_base_profile {
+                    DamageProfile::Ad if is_ad_marksman => {
+                        mechanic_candidates.extend_from_slice(&["3124", "3153", "3085", "3032", "3094"]);
+                    }
+                    DamageProfile::Ad => {
+                        mechanic_candidates.extend_from_slice(&["3153", "3078", "3091"]);
+                    }
+                    DamageProfile::Ap => {
+                        mechanic_candidates.extend_from_slice(&["3115", "3100", "4645"]);
+                    }
+                    DamageProfile::Tank => {
+                        mechanic_candidates.extend_from_slice(&["3075", "6662", "3068"]);
+                    }
+                }
+                if label.is_none() {
+                    label = Some((aug_name, "攻速特效联动"));
+                }
+            }
+            // f) Spellblade / Next-Attack-After-Spell
+            else if contains_any(aug_name, &["耀光", "咒刃", "下次攻击", "强化普攻"])
+                || contains_any(aug_desc, &["耀光", "咒刃", "下次攻击", "强化普攻"])
+            {
+                match hero_base_profile {
+                    DamageProfile::Ap => {
+                        mechanic_candidates.extend_from_slice(&["3100", "4645", "3089"]);
+                    }
+                    DamageProfile::Ad => {
+                        mechanic_candidates.extend_from_slice(&["3078", "3161", "6610"]);
+                    }
+                    DamageProfile::Tank => {
+                        mechanic_candidates.extend_from_slice(&["6662", "3068", "3075"]);
+                    }
+                }
+                if label.is_none() {
+                    label = Some((aug_name, "咒刃强化联动"));
+                }
+            }
+            // g) Heal / Shield / Omnivamp / Drain / Sustain
+            else if contains_any(
+                aug_name,
+                &["治疗", "护盾", "全能吸血", "生命偷取", "回复", "吸血", "复苏", "不死"],
+            ) || contains_any(
+                aug_desc,
+                &["治疗", "护盾", "全能吸血", "生命偷取", "回复", "吸血", "复苏", "不死"],
+            ) {
+                if is_enchanter {
+                    mechanic_candidates.extend_from_slice(&["6617", "3504", "3107"]);
+                    if label.is_none() {
+                        label = Some((aug_name, "治疗护盾联动"));
+                    }
+                } else {
+                    match hero_base_profile {
+                        DamageProfile::Ap => {
+                            mechanic_candidates.extend_from_slice(&["4633", "6653", "3157"]);
+                            if label.is_none() {
+                                label = Some((aug_name, "法坦续航联动"));
+                            }
+                        }
+                        DamageProfile::Ad if is_ad_marksman => {
+                            mechanic_candidates.extend_from_slice(&["3072", "3153", "3031"]);
+                            if label.is_none() {
+                                label = Some((aug_name, "续航反打联动"));
+                            }
+                        }
+                        DamageProfile::Ad => {
+                            mechanic_candidates.extend_from_slice(&["6610", "6333", "3053"]);
+                            if label.is_none() {
+                                label = Some((aug_name, "续航反打联动"));
+                            }
+                        }
+                        DamageProfile::Tank => {
+                            mechanic_candidates.extend_from_slice(&["3065", "3083", "2501"]);
+                            if label.is_none() {
+                                label = Some((aug_name, "续航反打联动"));
+                            }
+                        }
+                    }
+                }
+            }
+            // h) Max HP / Size / Resist / Raid-Boss / CC / Immobilize
+            else if contains_any(
+                aug_name,
+                &["生命值", "体型", "护甲", "抗性", "定身", "控制", "眩晕", "击飞", "嘲讽", "护盾强效"],
+            ) || contains_any(
+                aug_desc,
+                &["生命值", "体型", "护甲", "抗性", "定身", "控制", "眩晕", "击飞", "嘲讽", "护盾强效"],
+            ) {
+                let is_cc = contains_any(aug_name, &["定身", "控制", "眩晕", "击飞", "嘲讽"])
+                    || contains_any(aug_desc, &["定身", "控制", "眩晕", "击飞", "嘲讽"]);
+                match hero_base_profile {
+                    DamageProfile::Tank => {
+                        if is_cc {
+                            mechanic_candidates.extend_from_slice(&["3068", "3075", "8020"]);
+                        } else {
+                            mechanic_candidates.extend_from_slice(&["3084", "2501", "6665"]);
+                        }
+                        if label.is_none() {
+                            label = Some((aug_name, "控制重装联动"));
+                        }
+                    }
+                    DamageProfile::Ap => {
+                        mechanic_candidates.extend_from_slice(&["4633", "3116", "3157"]);
+                        if label.is_none() {
+                            label = Some((aug_name, "控制重装联动"));
+                        }
+                    }
+                    DamageProfile::Ad if is_ad_marksman || is_ad_assassin => {
+                        mechanic_candidates.extend_from_slice(&["6676", "3036", "6333"]);
+                        if label.is_none() {
+                            label = Some((aug_name, "穿甲破坦联动"));
+                        }
+                    }
+                    DamageProfile::Ad => {
+                        mechanic_candidates.extend_from_slice(&["3053", "6333", "3071"]);
+                        if label.is_none() {
+                            label = Some((aug_name, "重装反打联动"));
+                        }
+                    }
+                }
+            }
+            // i) Mobility / Dash / Move Speed / Snowball / Stealth
+            else if contains_any(
+                aug_name,
+                &["移动速度", "移速", "冲刺", "突进", "闪现", "雪球", "隐身"],
+            ) || contains_any(
+                aug_desc,
+                &["移动速度", "移速", "冲刺", "突进", "闪现", "雪球", "隐身"],
+            ) {
+                match hero_base_profile {
+                    DamageProfile::Ap => {
+                        mechanic_candidates.extend_from_slice(&["3100", "4629", "3152"]);
+                    }
+                    DamageProfile::Ad if is_ad_assassin => {
+                        mechanic_candidates.extend_from_slice(&["3142", "126697", "6694"]);
+                    }
+                    DamageProfile::Ad if is_ad_marksman => {
+                        mechanic_candidates.extend_from_slice(&["3046", "3094", "3031"]);
+                    }
+                    DamageProfile::Ad => {
+                        mechanic_candidates.extend_from_slice(&["3078", "3071", "6333"]);
+                    }
+                    DamageProfile::Tank => {
+                        mechanic_candidates.extend_from_slice(&["3742", "4401", "3068"]);
+                    }
+                }
+                if label.is_none() {
+                    label = Some((aug_name, "机动拉扯联动"));
+                }
+            }
+            // j) Gold / Economy / Anvil / Stat-Scaling / Transmute / Fallback
+            // Only apply generic fallback when no pivot track is already locked.
+            else if !has_locked_track {
+                match hero_base_profile {
+                    DamageProfile::Ap => {
+                        mechanic_candidates.extend_from_slice(&["4645", "3135", "3089"]);
+                    }
+                    DamageProfile::Ad if is_ad_marksman => {
+                        mechanic_candidates.extend_from_slice(&["6676", "3031", "3036"]);
+                    }
+                    DamageProfile::Ad => {
+                        mechanic_candidates.extend_from_slice(&["3161", "6692", "6694"]);
+                    }
+                    DamageProfile::Tank => {
+                        mechanic_candidates.extend_from_slice(&["6665", "3084", "3075"]);
+                    }
+                }
+                if label.is_none() {
+                    label = Some((aug_name, "滚雪球发力联动"));
+                }
+            }
+        }
+    }
+
+    let has_item_haste_burst = owned_augments
+        .iter()
+        .any(|id| matches!(id.as_str(), "1002" | "1156"));
+    if has_item_haste_burst {
+        match hero_base_profile {
+            DamageProfile::Ap => mechanic_candidates.extend_from_slice(&["4645", "6655", "3157"]),
+            DamageProfile::Ad => mechanic_candidates.extend_from_slice(&["6692", "6610"]),
+            DamageProfile::Tank => mechanic_candidates.extend_from_slice(&["3084", "2502"]),
+        }
+    }
+
+    let mut boosts: Vec<String> = Vec::new();
+    for cid in mechanic_candidates {
+        if cid == "3087" && hero_base_profile == DamageProfile::Tank {
+            continue;
+        }
+        if !blocked_item_set.contains(cid)
+            && db.item_metadata.contains_key(cid)
+            && (hero_default_items.is_empty()
+                || is_item_compatible_with_profile(cid, hero_base_profile, hero_id, db))
+            && !boosts.iter().any(|x| x == cid)
+        {
+            boosts.push(cid.to_string());
+        }
+    }
+
+    // Smart Slot-0 Ordering: keep pure late-game capstone Rabadon's ("3089") behind
+    // active/functional synergy items, and prefer placing a synergy item that differs
+    // from hero_default_items[0] at index 0 so '下一件购买' visibly updates.
+    if boosts.len() > 1 {
+        let default_first = hero_default_items.first().map(|s| s.as_str());
+        if let Some(best_idx) = boosts
+            .iter()
+            .position(|id| id != "3089" && Some(id.as_str()) != default_first)
+            .or_else(|| boosts.iter().position(|id| id != "3089"))
+        {
+            if best_idx > 0 {
+                let promoted = boosts.remove(best_idx);
+                boosts.insert(0, promoted);
+            }
+        }
+    }
+
+    AugmentMechanicSynergy {
+        boosts,
+        label,
+        zhonya_flex_override,
+    }
+}
+
 pub fn pool_expected_shrunk_delta(
     hero_id: &str,
     rarity: AugmentRarity,
@@ -1225,9 +1858,9 @@ impl TacticsEngine {
                     if t.anti_trap_augment_ids.contains(owned_aug) {
                         raw_affinity -= 45.0;
                     } else if t.pivot_augment_ids.contains(owned_aug) {
-                        raw_affinity += 18.0;
+                        raw_affinity += 24.0;
                     } else if t.synergy_augment_ids.contains(owned_aug) {
-                        raw_affinity += 9.0;
+                        raw_affinity += 13.0;
                     } else {
                         let (fit, _) = db.track_augment_empirical_fit(
                             &state.hero_id,
@@ -1552,254 +2185,28 @@ impl TacticsEngine {
         }
 
         // Live mechanic boosts into synergy_item_boosts when owned_augments is non-empty (within profile)
-        let mut mechanic_synergy_label: Option<(&str, &'static str)> = None;
-        let mut mechanic_boosts: Vec<String> = Vec::new();
-        let mut zhonya_flex_override = false;
-        if !state.owned_augments.is_empty() {
-            let mut mechanic_candidates: Vec<&str> = Vec::new();
-            for owned_aug in &state.owned_augments {
-                let aug_meta = db.augments.get(owned_aug);
-                let aug_name = aug_meta
-                    .map(|m| m.name.as_str())
-                    .unwrap_or(owned_aug.as_str());
-                let aug_desc = aug_meta.map(|m| m.desc.as_str()).unwrap_or("");
-
-                // 1) Upgrade: Zhonya (1318) -> strongly boost 3157 for AP, flex for others
-                if owned_aug == "1318"
-                    || aug_name.contains("中娅")
-                    || aug_desc.contains("中娅")
-                    || aug_desc.contains("金身")
-                {
-                    if hero_base_profile == DamageProfile::Ap {
-                        mechanic_candidates.push("3157");
-                    } else {
-                        zhonya_flex_override = true;
-                    }
-                    if mechanic_synergy_label.is_none() {
-                        mechanic_synergy_label = Some((aug_name, "中娅金身联动"));
-                    }
-                }
-
-                // 2) Back to Basics (1004 / sealing ultimate) -> promote non-ult core items
-                if owned_aug == "1004"
-                    || aug_name.contains("回归基本功")
-                    || aug_desc.contains("不能使用你的终极技能")
-                {
-                    match hero_base_profile {
-                        DamageProfile::Ap => {
-                            mechanic_candidates.extend_from_slice(&["6655", "2503", "4645", "3100"]);
-                        }
-                        DamageProfile::Ad => {
-                            mechanic_candidates.extend_from_slice(&["6692", "3078", "3161"]);
-                        }
-                        DamageProfile::Tank => {}
-                    }
-                    if mechanic_synergy_label.is_none() {
-                        mechanic_synergy_label = Some((aug_name, "小技能特化（已剔除大招装）"));
-                    }
-                }
-
-                // 3) Eureka (1030, AP-to-Haste conversion) -> high-AP raw stat cores
-                if (owned_aug == "1030" || aug_name.contains("尤里卡"))
-                    && hero_base_profile == DamageProfile::Ap
-                {
-                    mechanic_candidates.extend_from_slice(&["3089", "2503", "6655", "4645"]);
-                    if mechanic_synergy_label.is_none() {
-                        mechanic_synergy_label = Some((aug_name, "高法强转急速"));
-                    }
-                }
-
-                // 4) Twin Flame (1415) / Infernal Conduit (1045) / Pressure Cooker (2102) / Burn augments
-                if owned_aug == "1415"
-                    || aug_name.contains("双生火焰")
-                    || owned_aug == "1045"
-                    || aug_name.contains("炼狱导管")
-                {
-                    if hero_base_profile == DamageProfile::Ap {
-                        mechanic_candidates.extend_from_slice(&["2503", "6653"]);
-                        if mechanic_synergy_label.is_none() {
-                            mechanic_synergy_label = Some((aug_name, "双生灼烧联动"));
-                        }
-                    }
-                } else if owned_aug == "2102"
-                    || aug_desc.contains("灼烧")
-                    || aug_desc.contains("周围敌人")
-                {
-                    match hero_base_profile {
-                        DamageProfile::Tank => {
-                            mechanic_candidates.extend_from_slice(&["6664", "3068", "2502", "3084"]);
-                            if mechanic_synergy_label.is_none() {
-                                mechanic_synergy_label = Some((aug_name, "贴脸灼烧"));
-                            }
-                        }
-                        DamageProfile::Ap => {
-                            mechanic_candidates.extend_from_slice(&["6653", "2503"]);
-                            if mechanic_synergy_label.is_none() {
-                                mechanic_synergy_label = Some((aug_name, "持续灼烧"));
-                            }
-                        }
-                        DamageProfile::Ad => {}
-                    }
-                }
-
-                // 5) Upgrade: Sheen (1996) / Spellblade augments
-                if owned_aug == "1996"
-                    || aug_name.contains("耀光")
-                    || aug_desc.contains("咒刃")
-                {
-                    match hero_base_profile {
-                        DamageProfile::Ap => mechanic_candidates.push("3100"),
-                        DamageProfile::Ad => mechanic_candidates.push("3078"),
-                        DamageProfile::Tank => mechanic_candidates.push("6662"),
-                    }
-                    if mechanic_synergy_label.is_none() {
-                        mechanic_synergy_label = Some((aug_name, "咒刃强化"));
-                    }
-                }
-
-                // 6) Upgrade: Infinity Edge (1336) / Upgrade: Collector (1320)
-                if (owned_aug == "1336" || aug_name.contains("无尽之刃"))
-                    && hero_base_profile == DamageProfile::Ad
-                {
-                    mechanic_candidates.push("3031");
-                    if mechanic_synergy_label.is_none() {
-                        mechanic_synergy_label = Some((aug_name, "无尽暴击强化"));
-                    }
-                }
-                if (owned_aug == "1320" || aug_name.contains("收集者"))
-                    && hero_base_profile == DamageProfile::Ad
-                {
-                    mechanic_candidates.push("6676");
-                    if mechanic_synergy_label.is_none() {
-                        mechanic_synergy_label = Some((aug_name, "收集者处决联动"));
-                    }
-                }
-
-                // 7) Spell Crit (e.g. 3123 / 1048 珠光护手 / 珠光手镯)
-                if owned_aug == "3123"
-                    || owned_aug == "1048"
-                    || aug_desc.contains("技能可以暴击")
-                {
-                    match hero_base_profile {
-                        DamageProfile::Ap => {
-                            mechanic_candidates.extend_from_slice(&["4645", "3089"]);
-                            if mechanic_synergy_label.is_none() {
-                                mechanic_synergy_label = Some((aug_name, "技能暴击"));
-                            }
-                        }
-                        DamageProfile::Ad => {
-                            mechanic_candidates.extend_from_slice(&["3031", "3161"]);
-                            if mechanic_synergy_label.is_none() {
-                                mechanic_synergy_label = Some((aug_name, "技能暴击"));
-                            }
-                        }
-                        DamageProfile::Tank => {}
-                    }
-                }
-
-                // 8) Ultimate Unstoppable (1112) / Ultimate Revolution (1349) / Ult-haste (when NOT owning Back to Basics)
-                if !owns_back_to_basics
-                    && (matches!(owned_aug.as_str(), "1112" | "1349" | "1088" | "1058")
-                        || aug_name.contains("终极不可阻挡")
-                        || aug_name.contains("终极唤醒"))
-                {
-                    match hero_base_profile {
-                        DamageProfile::Ap => {
-                            mechanic_candidates.push("3118");
-                            if mechanic_synergy_label.is_none() {
-                                mechanic_synergy_label = Some((aug_name, "大招流联动"));
-                            }
-                        }
-                        DamageProfile::Ad => {
-                            mechanic_candidates.extend_from_slice(&["6696", "3161"]);
-                            if mechanic_synergy_label.is_none() {
-                                mechanic_synergy_label = Some((aug_name, "大招流联动"));
-                            }
-                        }
-                        DamageProfile::Tank => {}
-                    }
-                }
-
-                // 9) Near-Death Enlightenment (2107 濒死悟道) -> clutch sustain
-                if owned_aug == "2107" || aug_name.contains("濒死悟道") {
-                    match hero_base_profile {
-                        DamageProfile::Ap => {
-                            mechanic_candidates.extend_from_slice(&["4633", "3157"]);
-                            if mechanic_synergy_label.is_none() {
-                                mechanic_synergy_label = Some((aug_name, "绝境反打续航"));
-                            }
-                        }
-                        DamageProfile::Ad => {
-                            mechanic_candidates.extend_from_slice(&["6610", "3053"]);
-                            if mechanic_synergy_label.is_none() {
-                                mechanic_synergy_label = Some((aug_name, "绝境反打续航"));
-                            }
-                        }
-                        DamageProfile::Tank => {}
-                    }
-                }
-
-                // 10) Steel Your Heart (1152) / Tank Engine (1353) / HP-stacking augments
-                if (matches!(owned_aug.as_str(), "1152" | "1353" | "1041" | "1063")
-                    || aug_name.contains("钢化你心")
-                    || aug_name.contains("坦克引擎"))
-                    && (hero_base_profile == DamageProfile::Tank || hero_is_melee == Some(true))
-                {
-                    mechanic_candidates.extend_from_slice(&["3084", "2501", "6665"]);
-                    if mechanic_synergy_label.is_none() {
-                        mechanic_synergy_label = Some((aug_name, "叠血巨坦联动"));
-                    }
-                }
-
-                // 11) Heal / Shield amplification
-                if (aug_desc.contains("治疗效果") || aug_desc.contains("护盾强效"))
-                    && (hero_base_profile == DamageProfile::Tank || hero_is_melee == Some(true))
-                {
-                    mechanic_candidates.extend_from_slice(&["3065", "2502"]);
-                    if mechanic_synergy_label.is_none() {
-                        mechanic_synergy_label = Some((aug_name, "回复护盾"));
-                    }
+        let mech = derive_augment_mechanic_synergies(
+            &state.owned_augments,
+            &state.hero_id,
+            hero_base_profile,
+            hero_is_melee,
+            &hero_default_items,
+            owns_back_to_basics,
+            locked_track.is_some(),
+            &blocked_item_set,
+            db,
+        );
+        let mechanic_synergy_label = mech.label;
+        let mechanic_boosts = mech.boosts;
+        let zhonya_flex_override = mech.zhonya_flex_override;
+        if !mechanic_boosts.is_empty() {
+            let mut merged = mechanic_boosts.clone();
+            for existing in synergy_item_boosts {
+                if !merged.iter().any(|x| x == &existing) {
+                    merged.push(existing);
                 }
             }
-
-            let has_item_haste_burst = state
-                .owned_augments
-                .iter()
-                .any(|id| matches!(id.as_str(), "1002" | "1156"));
-            if has_item_haste_burst {
-                match hero_base_profile {
-                    DamageProfile::Ap => {
-                        mechanic_candidates.extend_from_slice(&["4645", "6655", "3157"])
-                    }
-                    DamageProfile::Ad => mechanic_candidates.extend_from_slice(&["6692", "6610"]),
-                    DamageProfile::Tank => mechanic_candidates.extend_from_slice(&["3084", "2502"]),
-                }
-            }
-
-            for cid in mechanic_candidates {
-                if !blocked_item_set.contains(cid)
-                    && db.item_metadata.contains_key(cid)
-                    && (hero_default_items.is_empty()
-                        || is_item_compatible_with_profile(
-                            cid,
-                            hero_base_profile,
-                            &state.hero_id,
-                            db,
-                        ))
-                    && !mechanic_boosts.iter().any(|x| x == cid)
-                {
-                    mechanic_boosts.push(cid.to_string());
-                }
-            }
-            if !mechanic_boosts.is_empty() {
-                let mut merged = mechanic_boosts.clone();
-                for existing in synergy_item_boosts {
-                    if !merged.iter().any(|x| x == &existing) {
-                        merged.push(existing);
-                    }
-                }
-                synergy_item_boosts = merged;
-            }
+            synergy_item_boosts = merged;
         }
 
         let owns_tank_enabling_aug = state.owned_augments.iter().any(|id| {
@@ -1870,17 +2277,44 @@ impl TacticsEngine {
         };
 
         let soft_track = if locked_track.is_none() && !state.owned_augments.is_empty() {
+            let is_compatible_soft = |d: &&RecommendedTrackDetail| -> bool {
+                if d.track
+                    .anti_trap_augment_ids
+                    .iter()
+                    .any(|aid| state.owned_augments.contains(aid))
+                {
+                    return false;
+                }
+                d.track.core_item_ids.iter().any(|item_id| {
+                    !blocked_item_set.contains(item_id)
+                        && (hero_default_items.is_empty()
+                            || is_item_compatible_with_profile(
+                                item_id,
+                                hero_base_profile,
+                                &state.hero_id,
+                                db,
+                            )
+                            || is_transform_item_unlocked(item_id))
+                        && is_track_item_allowed_for_carry(item_id)
+                })
+            };
             recommended_track_details
-                .first()
-                .filter(|d| {
+                .iter()
+                .find(|d| {
                     d.track
-                        .synergy_augment_ids
+                        .pivot_augment_ids
                         .iter()
-                        .any(|sid| state.owned_augments.contains(sid))
-                        || d.track
-                            .pivot_augment_ids
+                        .any(|pid| state.owned_augments.contains(pid))
+                        && is_compatible_soft(d)
+                })
+                .or_else(|| {
+                    recommended_track_details.iter().find(|d| {
+                        d.track
+                            .synergy_augment_ids
                             .iter()
-                            .any(|pid| state.owned_augments.contains(pid))
+                            .any(|sid| state.owned_augments.contains(sid))
+                            && is_compatible_soft(d)
+                    })
                 })
                 .map(|d| &d.track)
         } else {
@@ -4272,5 +4706,106 @@ mod tests {
             "Viktor + 终极不可阻挡 must promote 3118 in core_item_ids, got {:?}",
             ult_plan.core_item_ids
         );
+    }
+
+    #[test]
+    fn augment_picks_genuinely_shift_builds_across_238_augments() {
+        let db = load_db();
+        let all_aug_ids: Vec<String> = db.augments.keys().cloned().collect();
+        assert!(
+            all_aug_ids.len() >= 230,
+            "expected ~238 augments, got {}",
+            all_aug_ids.len()
+        );
+
+        let heroes = [
+            ("112", "Viktor"),
+            ("222", "Jinx"),
+            ("81", "Ezreal"),
+            ("238", "Zed"),
+            ("223", "Tahm Kench"),
+        ];
+
+        for (hero_id, hero_name) in heroes {
+            let base = TacticsEngine::evaluate(
+                &MatchState {
+                    hero_id: hero_id.to_string(),
+                    stage: 1,
+                    ..MatchState::default()
+                },
+                &db,
+            );
+            let hero_profile = infer_damage_profile(&base.core_item_ids, &db);
+
+            let mut shifted_count = 0usize;
+            let mut next_buy_shifted_count = 0usize;
+            let mut label_cited_count = 0usize;
+
+            for aug_id in &all_aug_ids {
+                let plan = TacticsEngine::evaluate(
+                    &MatchState {
+                        hero_id: hero_id.to_string(),
+                        stage: 1,
+                        owned_augments: vec![aug_id.clone()],
+                        ..MatchState::default()
+                    },
+                    &db,
+                );
+                let aug_name = db
+                    .augments
+                    .get(aug_id)
+                    .map(|m| m.name.as_str())
+                    .unwrap_or(aug_id.as_str());
+
+                if plan.build_phase_label.contains(aug_name) {
+                    label_cited_count += 1;
+                }
+
+                let changed = plan.core_item_ids != base.core_item_ids
+                    || plan.shopping_plan.target_item_id != base.shopping_plan.target_item_id
+                    || plan.flex_item_ids != base.flex_item_ids;
+                if changed {
+                    shifted_count += 1;
+                }
+                if plan.shopping_plan.target_item_id != base.shopping_plan.target_item_id {
+                    next_buy_shifted_count += 1;
+                }
+
+                // Strict compatibility check for every recommended core item
+                for item_id in &plan.core_item_ids {
+                    assert!(
+                        db.item_metadata.contains_key(item_id),
+                        "{hero_name} + {aug_name}({aug_id}) recommended unknown item {item_id}"
+                    );
+                    if hero_profile == DamageProfile::Tank {
+                        assert_ne!(
+                            item_id, "3087",
+                            "{hero_name} (Tank) + {aug_name}({aug_id}) must NEVER recommend 3087"
+                        );
+                    }
+                }
+            }
+
+            let shift_pct = (shifted_count as f64 / all_aug_ids.len() as f64) * 100.0;
+            let next_buy_pct = (next_buy_shifted_count as f64 / all_aug_ids.len() as f64) * 100.0;
+            let label_pct = (label_cited_count as f64 / all_aug_ids.len() as f64) * 100.0;
+            eprintln!(
+                "[S1 Diff] {hero_name} ({hero_id}): build_shift={shifted_count}/{} ({shift_pct:.1}%), next_buy_shift={next_buy_shifted_count}/{} ({next_buy_pct:.1}%), label_cited={label_cited_count}/{} ({label_pct:.1}%)",
+                all_aug_ids.len(),
+                all_aug_ids.len(),
+                all_aug_ids.len()
+            );
+
+            assert!(
+                shift_pct >= 80.0,
+                "{hero_name} Stage-1 build differentiation was only {shift_pct:.1}% (< 80%)"
+            );
+            assert_eq!(
+                label_cited_count,
+                all_aug_ids.len(),
+                "{hero_name} build_phase_label must cite picked augment name for 100% of augments ({label_cited_count}/{})",
+                all_aug_ids.len()
+            );
+        }
     }
 }
