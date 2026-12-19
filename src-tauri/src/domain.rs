@@ -289,6 +289,8 @@ pub struct BoardSnapshotPatch {
     pub owned_item_ids: Option<Vec<String>>,
     pub ally_has_anti_heal: Option<bool>,
     pub enemies: Option<Vec<EnemyPlayerSnapshot>>,
+    #[serde(default)]
+    pub enemy_melee_override: Option<u8>,
 }
 
 /// 10-player board snapshot from `https://127.0.0.1:2999/liveclientdata/allgamedata`.
@@ -304,6 +306,8 @@ pub struct BoardSnapshot {
     pub owned_item_ids: Vec<String>,
     pub ally_has_anti_heal: bool,
     pub enemies: Vec<EnemyPlayerSnapshot>,
+    #[serde(default)]
+    pub enemy_melee_override: Option<u8>,
 }
 
 impl Default for BoardSnapshot {
@@ -317,6 +321,7 @@ impl Default for BoardSnapshot {
             owned_item_ids: Vec::new(),
             ally_has_anti_heal: false,
             enemies: Vec::new(),
+            enemy_melee_override: None,
         }
     }
 }
@@ -416,6 +421,17 @@ pub struct MayhemHeroProfile {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct HeartsteelAdvice {
+    pub verdict: String, // "strong_buy" | "situational" | "trap_avoid" | "unknown"
+    pub badge: String,
+    pub enemy_melee_count: Option<u8>,
+    pub source: String, // "live2999" | "manual" | "none"
+    pub reason: String,
+    pub recommended_alt_item_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TacticalPlan {
     pub hero_id: String,
     pub hero_name: String,
@@ -442,4 +458,5 @@ pub struct TacticalPlan {
     pub shopping_plan: GrayscreenBrief,
     pub late_game_decay_warning: Option<String>,
     pub mayhem_profile: Option<MayhemHeroProfile>,
+    pub heartsteel_advice: HeartsteelAdvice,
 }

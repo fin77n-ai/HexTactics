@@ -5,6 +5,7 @@ import type {
   CatalogSnapshot,
   CounterAlertView,
   EnemyHeroInput,
+  HeartsteelAdviceView,
   HeroBrief,
   ItemBrief,
   ItemSlotView,
@@ -41,6 +42,7 @@ const AUGMENTS: AugmentBrief[] = [
   { id: '1058', name: '全能灵魂', rarity: 'gold' },
   { id: '3086', name: '巫师之帽', rarity: 'prismatic' },
   { id: '1068', name: '海克斯科技灵魂', rarity: 'silver' },
+  { id: '1152', name: '钢化你心', rarity: 'gold' },
 ];
 
 const ITEMS: ItemBrief[] = [
@@ -49,6 +51,8 @@ const ITEMS: ItemBrief[] = [
   { id: '1026', name: '爆裂魔杖', gold: 850, iconUrl: `${DDRAGON}/item/1026.png` },
   { id: '3123', name: '死刑宣告', gold: 800, iconUrl: `${DDRAGON}/item/3123.png` },
   { id: '3916', name: '湮灭宝珠', gold: 800, iconUrl: `${DDRAGON}/item/3916.png` },
+  { id: '3084', name: '心之钢', gold: 3000, iconUrl: `${DDRAGON}/item/3084.png` },
+  { id: '3083', name: '狂徒铠甲', gold: 3100, iconUrl: `${DDRAGON}/item/3083.png` },
   { id: '3124', name: '鬼索的狂暴之刃', gold: 3000, iconUrl: `${DDRAGON}/item/3124.png` },
   { id: '3085', name: '卢安娜的飓风', gold: 2650, iconUrl: `${DDRAGON}/item/3085.png` },
   { id: '3153', name: '破败王者之刃', gold: 3200, iconUrl: `${DDRAGON}/item/3153.png` },
@@ -68,13 +72,13 @@ const ITEMS: ItemBrief[] = [
   { id: '3089', name: '灭世者的死亡之帽', gold: 3600, iconUrl: `${DDRAGON}/item/3089.png` },
 ];
 
-const TRACKS: Array<TrackBrief & { skillPriorityNote: string; keyAugments: string[] }> = [
-  { id: 'ethereal_onhit', name: '虚幻特效机枪', archetypeHint: '技能触发特效 · 高频百分比混伤', skillPriorityNote: '主W副Q，攻速阈值优先于纯暴击', keyAugments: ['1029', '1225'] },
-  { id: 'hyper_carry', name: '走A炮台大核', archetypeHint: '团战持续输出 · 飓风AOE收割', skillPriorityNote: '保持射程拉扯，优先成型攻速两件套', keyAugments: ['1225', '1058'] },
-  { id: 'spellblade_burst', name: '耀光技能爆发', archetypeHint: '技能穿插普攻 · 避开近战陷阱牌', skillPriorityNote: '主Q副E，拒绝秘术冲拳等近战触发陷阱', keyAugments: ['1004', '1088'] },
-  { id: 'crit_artillery', name: '暴击远程炮火', archetypeHint: '高额暴击期望 · 中后期融化前排', skillPriorityNote: '三件套暴击发力，注意敌方反伤与重伤', keyAugments: ['1004', '1058'] },
-  { id: 'infernal_dot', name: '炼狱灼烧核爆', archetypeHint: '持续灼烧刷新CD · 团战融化全队', skillPriorityNote: '主W副E，兰德里+冰杖无缝触发炼狱导管', keyAugments: ['1045', '3086'] },
-  { id: 'burn_control', name: '消耗控制法师', archetypeHint: '远程消耗拉扯 · 稳定团控', skillPriorityNote: '优先保证蓝量与穿透，切忌孤身探草', keyAugments: ['3086', '1068'] },
+const TRACKS: Array<TrackBrief & { skillPriorityNote: string; keyAugments: string[]; previewItemIds: string[] }> = [
+  { id: 'ethereal_onhit', name: '虚幻特效机枪', archetypeHint: '技能触发特效 · 高频百分比混伤', skillPriorityNote: '主W副Q，攻速阈值优先于纯暴击', keyAugments: ['1029', '1225'], previewItemIds: ['3124', '3085', '3153'] },
+  { id: 'hyper_carry', name: '走A炮台大核', archetypeHint: '团战持续输出 · 飓风AOE收割', skillPriorityNote: '保持射程拉扯，优先成型攻速两件套', keyAugments: ['1225', '1058'], previewItemIds: ['3085', '3031', '3036'] },
+  { id: 'spellblade_burst', name: '耀光技能爆发', archetypeHint: '技能穿插普攻 · 避开近战陷阱牌', skillPriorityNote: '主Q副E，拒绝秘术冲拳等近战触发陷阱', keyAugments: ['1004', '1088'], previewItemIds: ['3078', '3042', '3031'] },
+  { id: 'crit_artillery', name: '暴击远程炮火', archetypeHint: '高额暴击期望 · 中后期融化前排', skillPriorityNote: '三件套暴击发力，注意敌方反伤与重伤', keyAugments: ['1004', '1058'], previewItemIds: ['3031', '3085', '3036'] },
+  { id: 'infernal_dot', name: '炼狱灼烧核爆', archetypeHint: '持续灼烧刷新CD · 团战融化全队', skillPriorityNote: '主W副E，兰德里+冰杖无缝触发炼狱导管', keyAugments: ['1045', '3086'], previewItemIds: ['6653', '3116', '3135'] },
+  { id: 'burn_control', name: '消耗控制法师', archetypeHint: '远程消耗拉扯 · 稳定团控', skillPriorityNote: '优先保证蓝量与穿透，切忌孤身探草', keyAugments: ['3086', '1068'], previewItemIds: ['6655', '3089', '3135'] },
 ];
 
 const PRESETS: SimulationPreset[] = [
@@ -103,10 +107,65 @@ interface PreviewState {
   ownedItemIds: string[];
   allyHasAntiHeal: boolean;
   enemies: EnemyHeroInput[];
+  enemyMeleeOverride: number | null;
   showHud: boolean;
   showDrawer: boolean;
   overlayInteractive: boolean;
   coachTip: string | null;
+}
+
+const MELEE_RE =
+  /aatrox|mundo|garen|darius|sett|sion|ornn|malphite|leona|nautilus|braum|alistar|tahm|chogath|mordekaiser|volibear|zac|sejuani|amumu|rammus|shen|maokai|poppy|taric|blitzcrank|thresh|rell|ksante|illaoi|nasus|jax|irelia|yasuo|yone|zed|talon|fizz|katarina|akali|ekko|sylas|viego|warwick|vi|jarvan|leesin|xin|hecarim|udyr|skarner|trundle|olaf|renekton|camille|fiora|riven|wukong|pantheon|kled|yorick|tryndamere|masteryi|diana/i;
+
+function computeHeartsteelAdvice(st: PreviewState): HeartsteelAdviceView {
+  let enemyMeleeCount: number | null = null;
+  let source: HeartsteelAdviceView['source'] = 'none';
+  if (st.enemyMeleeOverride !== null) {
+    enemyMeleeCount = st.enemyMeleeOverride;
+    source = 'manual';
+  } else if (st.enemies.length > 0) {
+    enemyMeleeCount = st.enemies.filter((e) => MELEE_RE.test(e.championName)).length;
+    source = 'live2999';
+  }
+
+  if (enemyMeleeCount === null) {
+    return {
+      verdict: 'unknown',
+      badge: '待评估 · 请点选敌方近战数',
+      enemyMeleeCount: null,
+      source: 'none',
+      reason: '未检测到敌方阵容，点击下方按钮即可一键评估心之钢 / 钢化你心叠层环境。',
+      recommendedAltItem: null,
+    };
+  }
+  if (enemyMeleeCount >= 3) {
+    return {
+      verdict: 'strong_buy',
+      badge: '爽叠环境 · 强烈推荐',
+      enemyMeleeCount,
+      source,
+      reason: `敌方 ${enemyMeleeCount} 名近战，团战极易触发心之钢与「钢化你心」叠层，中后期收益拉满！`,
+      recommendedAltItem: null,
+    };
+  }
+  if (enemyMeleeCount === 2) {
+    return {
+      verdict: 'situational',
+      badge: '均衡环境 · 视阵容选择',
+      enemyMeleeCount,
+      source,
+      reason: '敌方 2 名近战，叠层速度中等；若我方缺前排或已拿到钢化你心可出心之钢。',
+      recommendedAltItem: null,
+    };
+  }
+  return {
+    verdict: 'trap_avoid',
+    badge: '难叠陷阱 · 建议避坑',
+    enemyMeleeCount,
+    source,
+    reason: `敌方仅 ${enemyMeleeCount} 名近战，远程拉扯极难叠层！建议跳过心之钢 / 钢化你心，改出狂徒铠甲。`,
+    recommendedAltItem: itemSlot('3083'),
+  };
 }
 
 function itemSlot(id: string): ItemSlotView {
@@ -136,9 +195,10 @@ function createDefaultState(): PreviewState {
     ownedItemIds: ['1043'],
     allyHasAntiHeal: true,
     enemies: [],
+    enemyMeleeOverride: null,
     showHud: true,
     showDrawer: true,
-    overlayInteractive: false,
+    overlayInteractive: true,
     coachTip: '浏览器预览模式已就绪 · 启动 Tauri 桌面端可连接 2999 实时对局与屏幕 OCR',
   };
 }
@@ -146,6 +206,7 @@ function createDefaultState(): PreviewState {
 function buildProjection(st: PreviewState): SessionProjection {
   const hero = HERO_MAP.get(st.heroId) ?? HEROES[0]!;
   const bandBonus = st.band === 'top' ? 1.4 : 0;
+  const heartsteelAdvice = computeHeartsteelAdvice(st);
   const recommendedTracks: TrackSummaryView[] = hero.trackIds
     .map((tid, idx) => {
       const t = TRACKS.find((x) => x.id === tid);
@@ -158,6 +219,7 @@ function buildProjection(st: PreviewState): SessionProjection {
         skillPriorityNote: t.skillPriorityNote,
         isManuallySelected: st.selectedTrackId === t.id,
         affinityScore: Number((76 + synergyHits * 12 - idx * 6).toFixed(1)),
+        coreItemPreviews: t.previewItemIds.map(itemSlot),
       };
     })
     .filter((x): x is TrackSummaryView => x !== null)
@@ -169,17 +231,65 @@ function buildProjection(st: PreviewState): SessionProjection {
 
   const scoredCards: ScoredCardView[] = st.offeredAugments.map((augId, slotIndex) => {
     const aug = AUG_MAP.get(augId) ?? { id: augId, name: `海克斯 ${augId}`, rarity: 'silver' as const };
-    const isTrap = hero.id === '42' && augId === '1349';
-    const isKey = activeTrackDef?.keyAugments.includes(augId) ?? false;
-    const baseDelta = isTrap ? -4.2 : isKey ? 4.8 + bandBonus : aug.rarity === 'prismatic' ? 2.4 : 0.9;
-    const score = isTrap ? 32 : isKey ? 94 - slotIndex * 2 : aug.rarity === 'prismatic' ? 79 - slotIndex : 66 - slotIndex;
-    const tag: CardTag = isTrap ? 'trap' : isKey && slotIndex === 0 ? 'best_pivot' : isKey ? 'synergy' : aug.rarity === 'prismatic' ? 'stat_high' : 'neutral';
-    const badge = isTrap ? '陷阱避雷' : tag === 'best_pivot' ? '流派质变' : tag === 'synergy' ? '轨道联动' : '稳健高胜';
+    const isHeartsteelAug = augId === '1152';
+    const isTrap =
+      (hero.id === '42' && augId === '1349') ||
+      (isHeartsteelAug && heartsteelAdvice.verdict === 'trap_avoid');
+    const isHeartsteelBoost = isHeartsteelAug && heartsteelAdvice.verdict === 'strong_buy';
+    const isKey = isHeartsteelBoost || (activeTrackDef?.keyAugments.includes(augId) ?? false);
+    const baseDelta = isTrap
+      ? isHeartsteelAug
+        ? -3.8
+        : -4.2
+      : isHeartsteelBoost
+        ? 4.6 + bandBonus
+        : isKey
+          ? 4.8 + bandBonus
+          : aug.rarity === 'prismatic'
+            ? 2.4
+            : 0.9;
+    const score = isTrap
+      ? isHeartsteelAug
+        ? 35
+        : 32
+      : isHeartsteelBoost
+        ? 92
+        : isKey
+          ? 94 - slotIndex * 2
+          : aug.rarity === 'prismatic'
+            ? 79 - slotIndex
+            : 66 - slotIndex;
+    const tag: CardTag = isTrap
+      ? 'trap'
+      : isHeartsteelBoost
+        ? 'synergy'
+        : isKey && slotIndex === 0
+          ? 'best_pivot'
+          : isKey
+            ? 'synergy'
+            : aug.rarity === 'prismatic'
+              ? 'stat_high'
+              : 'neutral';
+    const badge = isTrap
+      ? isHeartsteelAug
+        ? '难叠避坑'
+        : '陷阱避雷'
+      : isHeartsteelBoost
+        ? '爽叠质变'
+        : tag === 'best_pivot'
+          ? '流派质变'
+          : tag === 'synergy'
+            ? '轨道联动'
+            : '稳健高胜';
     const rationale = isTrap
-      ? '库奇为远程技能射手，近战触发类海克斯实际收益极低，强烈建议避开。'
-      : isKey
-        ? `与「${activeTrack?.name ?? '核心流派'}」高度契合，可显著放大中后期团战上限。`
-        : '基础胜率稳定，无核心质变牌时可作为过渡选择。';
+      ? isHeartsteelAug
+        ? '敌方近战过少（≤1），钢化你心极难叠层，强烈建议跳过！'
+        : '库奇为远程技能射手，近战触发类海克斯实际收益极低，强烈建议避开。'
+      : isHeartsteelBoost
+        ? '敌方近战充足（3+），钢化你心叠层极快，中后期血量与伤害收益拉满！'
+        : isKey
+          ? `与「${activeTrack?.name ?? '核心流派'}」高度契合，可显著放大中后期团战上限。`
+          : '基础胜率稳定，无核心质变牌时可作为过渡选择。';
 
     return {
       slotIndex,
@@ -225,7 +335,9 @@ function buildProjection(st: PreviewState): SessionProjection {
     });
   }
 
-  const coreItems = hero.coreIds.map(itemSlot);
+  const coreItems = hero.coreIds
+    .map((id) => (id === '3084' && heartsteelAdvice.verdict === 'trap_avoid' ? '3083' : id))
+    .map(itemSlot);
   const targetItem = coreItems.find((i) => !st.ownedItemIds.includes(i.id)) ?? coreItems[0] ?? null;
   const urgentCounterItem = counterAlerts.find((a) => a.id === 'anti_heal')?.recommendedItems[0] ?? null;
   const deductedGold = st.ownedItemIds.includes('1043') && targetItem?.id === '3124' ? 700 : 0;
@@ -262,6 +374,7 @@ function buildProjection(st: PreviewState): SessionProjection {
     ownedItems: st.ownedItemIds.map(itemSlot),
     allyHasAntiHeal: st.allyHasAntiHeal,
     enemies: st.enemies,
+    enemyMeleeOverride: st.enemyMeleeOverride,
   };
 
   return {
@@ -295,6 +408,7 @@ function buildProjection(st: PreviewState): SessionProjection {
       coreBuildSource: activeTrack ? 'track_blended' : 'hero_stats',
       flexItems: hero.flexIds.map(itemSlot),
       counterAlerts,
+      heartsteelAdvice,
       lateGameDecayWarning: st.gameTimeSeconds > 900 ? '对局已进入大后期，注意保命装与先手开团距离。' : null,
       shoppingPlan,
     },
@@ -390,6 +504,10 @@ export function createBrowserFallback() {
           ownedItemIds: command.patch.ownedItemIds ?? state.ownedItemIds,
           allyHasAntiHeal: command.patch.allyHasAntiHeal ?? state.allyHasAntiHeal,
           enemies: command.patch.enemies ?? state.enemies,
+          enemyMeleeOverride:
+            command.patch.enemyMeleeOverride !== undefined
+              ? command.patch.enemyMeleeOverride
+              : state.enemyMeleeOverride,
         };
         break;
       case 'load_preset':
@@ -423,6 +541,22 @@ export function createBrowserFallback() {
         break;
       case 'set_overlay_interactive':
         state = { ...state, overlayInteractive: command.interactive ?? !state.overlayInteractive };
+        break;
+      case 'toggle_owned_item': {
+        const exists = state.ownedItemIds.includes(command.itemId);
+        state = {
+          ...state,
+          ownedItemIds: exists
+            ? state.ownedItemIds.filter((id) => id !== command.itemId)
+            : [...state.ownedItemIds, command.itemId],
+        };
+        break;
+      }
+      case 'set_enemy_melee_count':
+        state = { ...state, enemyMeleeOverride: command.count };
+        break;
+      case 'dismiss_offer':
+        state = { ...state, offeredAugments: [] };
         break;
       case 'trigger_rescan':
         state = { ...state, coachTip: '已触发手动重扫（预览模式下保持当前候选牌）' };

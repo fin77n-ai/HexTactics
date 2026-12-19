@@ -177,10 +177,12 @@ pub fn render_annotated_roi_png(
     Ok(out_path.to_string_lossy().to_string())
 }
 
-pub const CARDS_HUD_HEIGHT_NORMAL: f64 = 132.0;
-pub const CARDS_HUD_HEIGHT_WITH_BANNER: f64 = 164.0;
-pub const TACTICS_DRAWER_WIDTH: f64 = 360.0;
-pub const TACTICS_DRAWER_HEIGHT: f64 = 640.0;
+pub const CARDS_HUD_HEIGHT_NORMAL: f64 = 176.0;
+pub const CARDS_HUD_HEIGHT_WITH_BANNER: f64 = 214.0;
+pub const TACTICS_DRAWER_WIDTH: f64 = 420.0;
+pub const TACTICS_DRAWER_HEIGHT: f64 = 740.0;
+pub const TACTICS_CAPSULE_WIDTH: f64 = 320.0;
+pub const TACTICS_CAPSULE_HEIGHT: f64 = 68.0;
 
 /// Compute screen-space physical pixel bounds for the compact `cards-hud` top bar
 /// spanning across the active 3-card or 4-card `hud_anchor` boxes.
@@ -231,7 +233,7 @@ pub fn compute_cards_hud_physical_bounds(
     })
 }
 
-/// Compute screen-space physical pixel bounds for the right-side `tactics-drawer` compact window.
+/// Compute screen-space physical pixel bounds for the right-side `tactics-drawer` window.
 /// Clamps physical height to `(win_h - 32).max(320)` so 720p/900p windows never overflow the game client.
 pub fn compute_drawer_physical_bounds(
     roi: &RoiConfig,
@@ -241,19 +243,62 @@ pub fn compute_drawer_physical_bounds(
     win_h: u32,
     target_scale_factor: f64,
 ) -> PixelRect {
+    compute_tactics_window_physical_bounds(
+        roi,
+        win_origin_x,
+        win_origin_y,
+        win_w,
+        win_h,
+        target_scale_factor,
+        true,
+    )
+}
+
+/// Compute screen-space physical pixel bounds for `tactics-drawer` in either:
+/// - `drawer_expanded == true`: full `420×740` (scaled) right-side tactical drawer
+/// - `drawer_expanded == false`: compact `320×68` (scaled) top-right floating capsule aligned
+///   with the expanded drawer's right edge inside the client rect.
+pub fn compute_tactics_window_physical_bounds(
+    roi: &RoiConfig,
+    win_origin_x: i32,
+    win_origin_y: i32,
+    win_w: u32,
+    win_h: u32,
+    target_scale_factor: f64,
+    drawer_expanded: bool,
+) -> PixelRect {
     let rect = convert_norm_rect(&roi.tactics_drawer_anchor, win_w, win_h);
     let sf = if target_scale_factor > 0.1 {
         target_scale_factor
     } else {
         1.0
     };
-    let desired_h = (TACTICS_DRAWER_HEIGHT * sf).round().max(1.0) as u32;
-    let max_h = win_h.saturating_sub(32).max(320);
-    PixelRect {
-        x: win_origin_x + rect.x,
-        y: win_origin_y + rect.y,
-        w: (TACTICS_DRAWER_WIDTH * sf).round().max(1.0) as u32,
-        h: desired_h.min(max_h),
+    let expanded_w = (TACTICS_DRAWER_WIDTH * sf).round().max(1.0) as u32;
+    let client_right = win_origin_x + win_w as i32;
+    let expanded_x = (win_origin_x + rect.x)
+        .min(client_right - expanded_w as i32 - 8)
+        .max(win_origin_x);
+    let aligned_right = (expanded_x + expanded_w as i32).min(client_right - 8);
+
+    if drawer_expanded {
+        let desired_h = (TACTICS_DRAWER_HEIGHT * sf).round().max(1.0) as u32;
+        let max_h = win_h.saturating_sub(32).max(320);
+        PixelRect {
+            x: expanded_x,
+            y: win_origin_y + rect.y,
+            w: expanded_w,
+            h: desired_h.min(max_h),
+        }
+    } else {
+        let capsule_w = (TACTICS_CAPSULE_WIDTH * sf).round().max(1.0) as u32;
+        let capsule_h = (TACTICS_CAPSULE_HEIGHT * sf).round().max(1.0) as u32;
+        let capsule_x = (aligned_right - capsule_w as i32).max(win_origin_x);
+        PixelRect {
+            x: capsule_x,
+            y: win_origin_y + rect.y,
+            w: capsule_w,
+            h: capsule_h,
+        }
     }
 }
 
@@ -406,6 +451,12 @@ mod tests {
         let drawer = compute_drawer_physical_bounds(&roi, 0, 0, 1920, 1080, 1.0);
         assert_eq!(drawer.w, TACTICS_DRAWER_WIDTH as u32);
         assert_eq!(drawer.h, TACTICS_DRAWER_HEIGHT as u32);
+
+        let capsule = compute_tactics_window_physical_bounds(&roi, 0, 0, 1920, 1080, 1.0, false);
+        assert_eq!(capsule.w, TACTICS_CAPSULE_WIDTH as u32);
+        assert_eq!(capsule.h, TACTICS_CAPSULE_HEIGHT as u32);
+        assert_eq!(capsule.x + capsule.w as i32, drawer.x + drawer.w as i32);
+        assert_eq!(capsule.y, drawer.y);
 
         // 720p drawer clamping: physical height must not exceed (client.height - 32).max(320)
         let drawer_720p = compute_drawer_physical_bounds(&roi, 0, 0, 1280, 720, 1.5);

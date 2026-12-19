@@ -89,6 +89,8 @@ pub struct BoardPatchInput {
     pub owned_item_ids: Option<Vec<String>>,
     pub ally_has_anti_heal: Option<bool>,
     pub enemies: Option<Vec<EnemyHeroView>>,
+    #[serde(default)]
+    pub enemy_melee_override: Option<u8>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -119,6 +121,13 @@ pub enum SessionCommand {
         #[serde(default)]
         is_reroll: bool,
     },
+    ToggleOwnedItem {
+        item_id: String,
+    },
+    SetEnemyMeleeCount {
+        count: Option<u8>,
+    },
+    DismissOffer,
     UpdateBoard {
         patch: BoardPatchInput,
     },
@@ -162,6 +171,8 @@ pub struct BoardView {
     pub owned_items: Vec<ItemSlotView>,
     pub ally_has_anti_heal: bool,
     pub enemies: Vec<EnemyHeroView>,
+    #[serde(default)]
+    pub enemy_melee_override: Option<u8>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -186,6 +197,8 @@ pub struct TrackSummaryView {
     pub skill_priority_note: String,
     pub is_manually_selected: bool,
     pub affinity_score: f64,
+    #[serde(default)]
+    pub core_item_previews: Vec<ItemSlotView>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -230,6 +243,17 @@ pub struct ShoppingPlanView {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct HeartsteelAdviceView {
+    pub verdict: String, // "strong_buy" | "situational" | "trap_avoid" | "unknown"
+    pub badge: String,
+    pub enemy_melee_count: Option<u8>,
+    pub source: String, // "live2999" | "manual" | "none"
+    pub reason: String,
+    pub recommended_alt_item: Option<ItemSlotView>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TacticalPlanView {
     pub hero_id: String,
     pub hero_name: String,
@@ -252,6 +276,7 @@ pub struct TacticalPlanView {
     pub counter_alerts: Vec<CounterAlertView>,
     pub late_game_decay_warning: Option<String>,
     pub shopping_plan: ShoppingPlanView,
+    pub heartsteel_advice: HeartsteelAdviceView,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -315,7 +340,7 @@ impl TacticalSession {
             state,
             show_hud: true,
             show_drawer: false,
-            overlay_interactive: false,
+            overlay_interactive: true,
             coach_tip: None,
             byok_configured: false,
             sensors: SensorHealthView {
@@ -549,6 +574,25 @@ impl TacticalSession {
                 self.state =
                     process_card_offer_with_flag(&self.state, augment_ids, now_ms, is_reroll);
             }
+            SessionCommand::ToggleOwnedItem { item_id } => {
+                if let Some(pos) = self
+                    .state
+                    .board
+                    .owned_item_ids
+                    .iter()
+                    .position(|id| id == &item_id)
+                {
+                    self.state.board.owned_item_ids.remove(pos);
+                } else if self.state.board.owned_item_ids.len() < 6 {
+                    self.state.board.owned_item_ids.push(item_id);
+                }
+            }
+            SessionCommand::SetEnemyMeleeCount { count } => {
+                self.state.board.enemy_melee_override = count.map(|n| n.min(5));
+            }
+            SessionCommand::DismissOffer => {
+                self.state.offered_augments.clear();
+            }
             SessionCommand::UpdateBoard { patch } => {
                 self.apply_board_patch(patch);
             }
@@ -692,6 +736,9 @@ impl TacticalSession {
                 })
                 .collect();
         }
+        if let Some(melee_override) = patch.enemy_melee_override {
+            self.state.board.enemy_melee_override = Some(melee_override.min(5));
+        }
     }
 
     fn load_preset(&mut self, preset_id: &str) {
@@ -753,6 +800,7 @@ impl TacticalSession {
                         owned_item_ids: vec!["1043".to_string()],
                         ally_has_anti_heal: true,
                         enemies: Vec::new(),
+                        enemy_melee_override: None,
                     },
                     ..MatchState::default()
                 };
@@ -784,6 +832,7 @@ impl TacticalSession {
                                 items: vec!["3084".to_string()],
                             },
                         ],
+                        enemy_melee_override: None,
                     },
                     ..MatchState::default()
                 };
@@ -833,6 +882,12 @@ impl TacticalSession {
     fn build_track_summary(&self, track: &CompTrack, rank_idx: usize) -> TrackSummaryView {
         let is_manual = self.state.selected_track_id.as_deref() == Some(track.id.as_str());
         let affinity_score = (100.0 - (rank_idx as f64) * 8.0).max(50.0);
+        let core_item_previews = track
+            .core_item_ids
+            .iter()
+            .take(3)
+            .map(|id| self.build_item_slot(id))
+            .collect();
         TrackSummaryView {
             id: track.id.clone(),
             name: track.name.clone(),
@@ -840,6 +895,7 @@ impl TacticalSession {
             skill_priority_note: track.skill_priority_note.clone(),
             is_manually_selected: is_manual,
             affinity_score,
+            core_item_previews,
         }
     }
 
@@ -897,6 +953,7 @@ impl TacticalSession {
                 owned_items,
                 ally_has_anti_heal: self.state.board.ally_has_anti_heal,
                 enemies,
+                enemy_melee_override: self.state.board.enemy_melee_override,
             },
             has_live_match: self.has_live_match,
         };
@@ -1047,6 +1104,18 @@ impl TacticalSession {
                     .collect(),
                 rationale,
             },
+            heartsteel_advice: HeartsteelAdviceView {
+                verdict: plan.heartsteel_advice.verdict,
+                badge: plan.heartsteel_advice.badge,
+                enemy_melee_count: plan.heartsteel_advice.enemy_melee_count,
+                source: plan.heartsteel_advice.source,
+                reason: plan.heartsteel_advice.reason,
+                recommended_alt_item: plan
+                    .heartsteel_advice
+                    .recommended_alt_item_id
+                    .as_deref()
+                    .map(|id| self.build_item_slot(id)),
+            },
         };
 
         SessionProjection {
@@ -1114,6 +1183,10 @@ mod tests {
             r#"{"type":"lock_augment","augmentId":"1029"}"#,
             r#"{"type":"remove_augment","augmentId":"1029"}"#,
             r#"{"type":"offer_cards","augmentIds":["1029","1045","1058"],"isReroll":true}"#,
+            r#"{"type":"toggle_owned_item","itemId":"3084"}"#,
+            r#"{"type":"set_enemy_melee_count","count":3}"#,
+            r#"{"type":"set_enemy_melee_count","count":null}"#,
+            r#"{"type":"dismiss_offer"}"#,
             r#"{"type":"update_board","patch":{"currentGold":1650,"isDead":true,"ownedItemIds":["1043"],"enemies":[{"championName":"索拉卡","kills":5,"itemIds":["3084"]}]}}"#,
             r#"{"type":"load_preset","presetId":"kogmaw_prismatic_open"}"#,
             r#"{"type":"toggle_hud"}"#,
@@ -1149,5 +1222,51 @@ mod tests {
             .and_then(|p| p.get(0))
             .and_then(|p0| p0.get("label"))
             .is_some());
+    }
+
+    #[test]
+    fn toggle_owned_item_dismiss_offer_melee_override_and_click_first_defaults() {
+        let mut session = make_session();
+        let p0 = session.projection();
+        // Click-First default: overlay_interactive is true
+        assert!(p0.ui.overlay_interactive);
+        // TrackSummaryView populates up to 3 core_item_previews
+        assert!(!p0.plan.recommended_tracks.is_empty());
+        assert!(!p0.plan.recommended_tracks[0].core_item_previews.is_empty());
+        assert!(p0.plan.recommended_tracks[0].core_item_previews.len() <= 3);
+
+        // ToggleOwnedItem adds up to 6 and removes when clicked again
+        let p1 = session.apply_command(SessionCommand::ToggleOwnedItem {
+            item_id: "3084".to_string(),
+        });
+        assert_eq!(p1.state.board.owned_items.len(), 1);
+        assert_eq!(p1.state.board.owned_items[0].id, "3084");
+        let p2 = session.apply_command(SessionCommand::ToggleOwnedItem {
+            item_id: "3084".to_string(),
+        });
+        assert!(p2.state.board.owned_items.is_empty());
+
+        // DismissOffer clears offered_augments without locking
+        session.apply_command(SessionCommand::OfferCards {
+            augment_ids: vec!["1029".to_string(), "1045".to_string(), "1058".to_string()],
+            is_reroll: false,
+        });
+        let p3 = session.apply_command(SessionCommand::DismissOffer);
+        assert!(p3.state.offered_augments.is_empty());
+        assert!(p3.state.owned_augments.is_empty());
+
+        // SetEnemyMeleeCount persists across UpdateBoard when patch.enemy_melee_override is None, resets on ResetMatch
+        let p4 = session.apply_command(SessionCommand::SetEnemyMeleeCount { count: Some(4) });
+        assert_eq!(p4.state.board.enemy_melee_override, Some(4));
+        assert_eq!(p4.plan.heartsteel_advice.verdict, "strong_buy");
+        let p5 = session.apply_command(SessionCommand::UpdateBoard {
+            patch: BoardPatchInput {
+                current_gold: Some(1800.0),
+                ..BoardPatchInput::default()
+            },
+        });
+        assert_eq!(p5.state.board.enemy_melee_override, Some(4));
+        let p6 = session.apply_command(SessionCommand::ResetMatch);
+        assert_eq!(p6.state.board.enemy_melee_override, None);
     }
 }

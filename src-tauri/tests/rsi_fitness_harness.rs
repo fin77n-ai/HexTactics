@@ -447,6 +447,7 @@ fn rsi_fitness_scorecard_173_heroes() {
                     kills: 5,
                     items: vec!["3084".to_string(), "3083".to_string()],
                 }],
+                enemy_melee_override: None,
             },
             ..MatchState::default()
         });

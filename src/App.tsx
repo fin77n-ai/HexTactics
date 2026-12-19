@@ -3,9 +3,11 @@ import { createSessionClient, type SessionClient } from './bridge/sessionClient'
 import { CardsHud } from './components/CardsHud';
 import { ConsoleWorkspace } from './components/ConsoleWorkspace';
 import { TacticsDrawer } from './components/TacticsDrawer';
+import { useUiScale } from './hooks/useUiScale';
 import type { CatalogSnapshot, SessionCommand, SessionProjection } from './types/session';
 
 export function App() {
+  const { uiScale, setUiScale, cycleUiScale } = useUiScale();
   const clientRef = useRef<SessionClient | null>(null);
   const [projection, setProjection] = useState<SessionProjection | null>(null);
   const [catalog, setCatalog] = useState<CatalogSnapshot | null>(null);
@@ -76,6 +78,8 @@ export function App() {
         overlayInteractive={projection.ui.overlayInteractive}
         onLockCard={(augmentId) => dispatch({ type: 'lock_augment', augmentId })}
         onToggleInteractive={() => dispatch({ type: 'set_overlay_interactive' })}
+        onRescan={() => dispatch({ type: 'trigger_rescan' })}
+        onDismissOffer={() => dispatch({ type: 'dismiss_offer' })}
         compactOverlay
       />
     );
@@ -83,7 +87,7 @@ export function App() {
 
   if (windowMode === 'tactics-drawer') {
     return (
-      <div className="w-[356px] bg-transparent p-0.5">
+      <div className={projection.ui.showDrawer ? 'w-[416px] bg-transparent p-0.5' : 'w-[316px] bg-transparent p-0.5'}>
         <TacticsDrawer
           projection={projection}
           catalog={catalog}
@@ -94,7 +98,11 @@ export function App() {
           onSelectTrack={(trackId) => dispatch({ type: 'select_track', trackId })}
           onLockAugment={(augmentId) => dispatch({ type: 'lock_augment', augmentId })}
           onRemoveAugment={(augmentId) => dispatch({ type: 'remove_augment', augmentId })}
+          onToggleOwnedItem={(itemId) => dispatch({ type: 'toggle_owned_item', itemId })}
+          onSetEnemyMeleeCount={(count) => dispatch({ type: 'set_enemy_melee_count', count })}
           onToggleInteractive={() => dispatch({ type: 'set_overlay_interactive' })}
+          uiScale={uiScale}
+          onCycleUiScale={cycleUiScale}
           compactOverlay
         />
       </div>
@@ -106,6 +114,9 @@ export function App() {
       projection={projection}
       catalog={catalog}
       onDispatch={dispatch}
+      uiScale={uiScale}
+      onSetUiScale={setUiScale}
+      onCycleUiScale={cycleUiScale}
       onExportRoiDiagnostic={() => {
         const client = clientRef.current;
         if (!client) return Promise.reject(new Error('会话客户端未就绪'));

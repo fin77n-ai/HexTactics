@@ -13,6 +13,7 @@ import {
   ScanSearch,
   Search,
   Sparkles,
+  Type,
   Unlock,
   Users,
   Wand2,
@@ -25,6 +26,7 @@ import {
   pickRandomOffer,
   type RarityFilter,
 } from '../bridge/catalogHelpers';
+import { UI_SCALE_OPTIONS, type UiScale } from '../hooks/useUiScale';
 import type {
   CatalogSnapshot,
   RoiDiagnosticResult,
@@ -41,6 +43,9 @@ interface ConsoleWorkspaceProps {
   projection: SessionProjection;
   catalog: CatalogSnapshot;
   onDispatch: (command: SessionCommand) => void;
+  uiScale?: UiScale;
+  onSetUiScale?: (scale: UiScale) => void;
+  onCycleUiScale?: () => void;
   onExportRoiDiagnostic?: () => Promise<RoiDiagnosticResult>;
 }
 
@@ -117,6 +122,9 @@ export function ConsoleWorkspace({
   projection,
   catalog,
   onDispatch,
+  uiScale = '115',
+  onSetUiScale,
+  onCycleUiScale,
   onExportRoiDiagnostic,
 }: ConsoleWorkspaceProps) {
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('live');
@@ -227,11 +235,11 @@ export function ConsoleWorkspace({
             </div>
             <div>
               <div className="flex flex-wrap items-center gap-2">
-                <h1 className="text-sm font-extrabold tracking-wide text-[#F0E6D2]">
+                <h1 className="text-base font-extrabold tracking-wide text-[#F0E6D2]">
                   HexTactics · 海克斯大乱斗实时战术参谋
                 </h1>
                 <span
-                  className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+                  className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-semibold ${
                     ui.byokConfigured
                       ? 'border-emerald-400/40 bg-emerald-500/15 text-emerald-200'
                       : 'border-[#0AC8B9]/35 bg-[#0AC8B9]/10 text-[#8FF6ED]'
@@ -240,18 +248,42 @@ export function ConsoleWorkspace({
                   {ui.byokConfigured ? 'AI教练: BYOK已连接' : '引擎: 纯本地零延迟'}
                 </span>
                 {state.board.isDead && (state.board.respawnTimer ?? 0) > 0 && (
-                  <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/50 bg-amber-500/20 px-2 py-0.5 font-mono text-[10px] font-bold tabular-nums text-amber-200">
+                  <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/50 bg-amber-500/20 px-2.5 py-0.5 font-mono text-xs font-bold tabular-nums text-[#FDE68A]">
                     阵亡补装窗 · {(state.board.respawnTimer ?? 0).toFixed(0)}s 后复活
                   </span>
                 )}
               </div>
-              <p className="font-mono text-[11px] tabular-nums text-slate-400">
+              <p className="font-mono text-xs tabular-nums text-slate-300">
                 零注入用户态 · Patch {catalog.patch} · 英雄库 {catalog.heroes.length} · 海克斯库 {catalog.augments.length} · 模式：{sensors.mode}
               </p>
             </div>
           </div>
 
-          <nav className="flex flex-wrap items-center gap-1 rounded-lg border border-[#C8AA6E]/25 bg-[#050810] p-1">
+          <div className="flex flex-wrap items-center gap-2">
+            {onSetUiScale && (
+              <div className="inline-flex items-center gap-1 rounded-lg border border-[#0AC8B9]/35 bg-[#050810] p-1 text-xs">
+                <span className="inline-flex items-center gap-1 px-1.5 font-semibold text-slate-300">
+                  <Type className="h-3.5 w-3.5 text-[#0AC8B9]" />
+                  字号:
+                </span>
+                {UI_SCALE_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => onSetUiScale(opt.id)}
+                    className={`rounded-md px-2 py-1 font-bold transition ${
+                      uiScale === opt.id
+                        ? 'bg-[#0AC8B9]/25 text-[#8FF6ED] ring-1 ring-[#0AC8B9]/60'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <nav className="flex flex-wrap items-center gap-1 rounded-lg border border-[#C8AA6E]/25 bg-[#050810] p-1">
             <button
               type="button"
               onClick={() => setActiveTab('live')}
@@ -289,6 +321,7 @@ export function ConsoleWorkspace({
               双浮窗独立检视 (Inspector)
             </button>
           </nav>
+          </div>
         </div>
       </header>
 
@@ -473,7 +506,7 @@ export function ConsoleWorkspace({
                           <span className="truncate font-semibold">{h.name}</span>
                           {(h.tier === 1 || h.tier === 2) && (
                             <span
-                              className={`shrink-0 rounded px-1 py-0 text-[9px] font-bold ${
+                              className={`shrink-0 rounded px-1 py-0 text-xs font-bold ${
                                 h.tier === 1
                                   ? 'bg-amber-500/20 text-amber-300'
                                   : 'bg-sky-500/20 text-sky-300'
@@ -483,7 +516,7 @@ export function ConsoleWorkspace({
                             </span>
                           )}
                         </div>
-                        <div className="font-mono text-[10px] tabular-nums text-slate-400">
+                        <div className="font-mono text-xs tabular-nums text-slate-300">
                           {h.winRate.toFixed(1)}%
                         </div>
                       </div>
@@ -624,9 +657,9 @@ export function ConsoleWorkspace({
             <div className="flex flex-col items-start gap-4 lg:flex-row">
               <div className="min-w-0 flex-1 rounded-xl border border-white/10 bg-[#090D16] p-4">
                 <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                  <h2 className="text-xs font-bold text-[#F0E6D2]">当前战术方案实时镜像</h2>
-                  <span className="text-[11px] text-slate-400">
-                    快捷键：Ctrl+Alt+1~4 锁牌 · Ctrl+Alt+X 切流派 · Ctrl+Alt+C 切穿透
+                  <h2 className="text-base font-bold text-[#F0E6D2]">当前战术方案实时镜像</h2>
+                  <span className="text-xs text-slate-300">
+                    全鼠标点击交互：点选海克斯卡 · 右侧一键切流派 · 点选敌方近战数 · 点击装备标记已出
                   </span>
                 </div>
                 <CardsHud
@@ -634,11 +667,13 @@ export function ConsoleWorkspace({
                   overlayInteractive={ui.overlayInteractive}
                   onLockCard={(augmentId) => onDispatch({ type: 'lock_augment', augmentId })}
                   onToggleInteractive={() => onDispatch({ type: 'set_overlay_interactive' })}
+                  onRescan={() => onDispatch({ type: 'trigger_rescan' })}
+                  onDismissOffer={() => onDispatch({ type: 'dismiss_offer' })}
                   onSimulateDeal={() => dealRandom(3, false)}
                 />
               </div>
 
-              <div className="shrink-0">
+              <div className="w-full shrink-0 lg:w-[416px]">
                 <TacticsDrawer
                   projection={projection}
                   catalog={catalog}
@@ -649,7 +684,11 @@ export function ConsoleWorkspace({
                   onSelectTrack={(trackId) => onDispatch({ type: 'select_track', trackId })}
                   onLockAugment={(augmentId) => onDispatch({ type: 'lock_augment', augmentId })}
                   onRemoveAugment={(augmentId) => onDispatch({ type: 'remove_augment', augmentId })}
+                  onToggleOwnedItem={(itemId) => onDispatch({ type: 'toggle_owned_item', itemId })}
+                  onSetEnemyMeleeCount={(count) => onDispatch({ type: 'set_enemy_melee_count', count })}
                   onToggleInteractive={() => onDispatch({ type: 'set_overlay_interactive' })}
+                  uiScale={uiScale}
+                  onCycleUiScale={onCycleUiScale}
                 />
               </div>
             </div>

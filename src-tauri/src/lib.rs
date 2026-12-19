@@ -705,7 +705,7 @@ pub fn run() {
                                 user_show_hud: true,
                                 user_show_drawer: false,
                                 fixture_replay_mode: rt_p.fixture_replay_mode,
-                                interaction_mode: OverlayInteractionMode::ClickThrough,
+                                interaction_mode: OverlayInteractionMode::Interactive,
                             });
 
                         let roi = roi_loader.get();

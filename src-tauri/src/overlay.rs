@@ -1,5 +1,5 @@
 use crate::roi::{
-    compute_cards_hud_physical_bounds, compute_drawer_physical_bounds, PixelRect, RoiConfig,
+    compute_cards_hud_physical_bounds, compute_tactics_window_physical_bounds, PixelRect, RoiConfig,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, WebviewWindow};
@@ -7,8 +7,8 @@ use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, WebviewWindow};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OverlayInteractionMode {
-    #[default]
     ClickThrough,
+    #[default]
     Interactive,
 }
 
@@ -67,14 +67,14 @@ pub fn harden_overlay_window(win: &WebviewWindow) -> Result<isize, String> {
             cur_style & !(WS_CAPTION.0 | WS_THICKFRAME.0 | WS_BORDER.0 | WS_DLGFRAME.0);
         let _ = SetWindowLongPtrW(hwnd, GWL_STYLE, clean_style as isize);
 
-        // 2. Permanent click-through (WS_EX_TRANSPARENT) + non-activating topmost overlay
+        // 2. Click-first interactive + non-activating topmost overlay (WS_EX_NOACTIVATE keeps LoL focused)
         let cur_ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
-        let desired_ex = cur_ex
+        let desired_ex = (cur_ex
             | WS_EX_LAYERED.0
             | WS_EX_TOPMOST.0
             | WS_EX_NOACTIVATE.0
-            | WS_EX_TOOLWINDOW.0
-            | WS_EX_TRANSPARENT.0;
+            | WS_EX_TOOLWINDOW.0)
+            & !WS_EX_TRANSPARENT.0;
         let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, desired_ex as isize);
 
         // 3. Kill Windows 11 DWM shadow frame, rounded corners, and 1px border outline
@@ -382,7 +382,7 @@ pub fn sync_overlay_windows_v2(
     }
 
     if let Some(drawer_win) = app.get_webview_window("tactics-drawer") {
-        let want_drawer = should_display_overlays && user_show_drawer;
+        let want_drawer = should_display_overlays;
         if want_drawer {
             let sf = drawer_win.scale_factor().unwrap_or(1.0);
             let bounds = target_bounds.unwrap_or(WindowPhysBounds {
@@ -392,13 +392,14 @@ pub fn sync_overlay_windows_v2(
                 width: 1920,
                 height: 1080,
             });
-            let rect = compute_drawer_physical_bounds(
+            let rect = compute_tactics_window_physical_bounds(
                 roi,
                 bounds.left,
                 bounds.top,
                 bounds.width,
                 bounds.height,
                 sf,
+                user_show_drawer,
             );
             if cache.last_drawer_rect != Some(rect) {
                 let _ = drawer_win.set_position(PhysicalPosition::new(rect.x, rect.y));

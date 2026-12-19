@@ -180,7 +180,7 @@ describe('Zero-Conflict Hotkeys, Chinese IME Guard & Stress Soak', () => {
     const initial = await client.getSession();
     expect(initial.ui.showDrawer).toBe(true);
     expect(initial.ui.showHud).toBe(true);
-    expect(initial.ui.overlayInteractive).toBe(false);
+    expect(initial.ui.overlayInteractive).toBe(true);
     expect(initial.state.selectedTrackId).toBeNull();
     expect(initial.state.offeredAugments).toEqual(['1029', '1225', '1045']);
 
@@ -196,11 +196,11 @@ describe('Zero-Conflict Hotkeys, Chinese IME Guard & Stress Soak', () => {
     expect(evH.preventDefault).toHaveBeenCalledTimes(1);
     expect((await client.getSession()).ui.showHud).toBe(false);
 
-    // Ctrl+Alt+C -> set_overlay_interactive
+    // Ctrl+Alt+C -> set_overlay_interactive (true -> false)
     const evC = makeKeyEvent({ key: 'ç', code: 'KeyC', ctrlKey: true, altKey: true });
     winStub.dispatchKeyDown(evC);
     expect(evC.preventDefault).toHaveBeenCalledTimes(1);
-    expect((await client.getSession()).ui.overlayInteractive).toBe(true);
+    expect((await client.getSession()).ui.overlayInteractive).toBe(false);
 
     // Ctrl+Alt+X -> cycle_track
     const evX = makeKeyEvent({ key: '≈', code: 'KeyX', ctrlKey: true, altKey: true });

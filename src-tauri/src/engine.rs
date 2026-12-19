@@ -1,6 +1,7 @@
 use crate::domain::{
     AugmentMeta, AugmentRarity, CardTagType, CompTrack, CounterAlert, DamageProfile, EvaluatedCard,
-    GrayscreenBrief, MatchState, MayhemHeroProfile, RecipeComponent, StatBand, TacticalPlan,
+    GrayscreenBrief, HeartsteelAdvice, MatchState, MayhemHeroProfile, RecipeComponent, StatBand,
+    TacticalPlan,
 };
 use crate::stats_db::StatsDb;
 use std::collections::HashSet;
@@ -10,6 +11,202 @@ const MAX_AUGMENT_STAGE: u8 = 6;
 const BAYESIAN_PRIOR_ALL: f64 = 1500.0;
 const BAYESIAN_PRIOR_TOP: f64 = 250.0;
 const LOW_SAMPLE_THRESHOLD_TOP: u64 = 300;
+
+/// Classify all 173 League of Legends champions as Melee (`Some(true)`) or Ranged (`Some(false)`).
+/// Matches numeric `hero_id`, localized Chinese `name` / `title`, and English champion names/slugs
+/// (Riot 2999 `allgamedata` returns localized CN names or English internal names).
+pub fn is_melee_champion(hero_id_or_name: &str) -> Option<bool> {
+    let trimmed = hero_id_or_name.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let norm: String = trimmed
+        .to_lowercase()
+        .chars()
+        .filter(|c| !c.is_whitespace() && !matches!(c, '\'' | '.' | '-' | '_' | '·'))
+        .collect();
+
+    match norm.as_str() {
+        // --- MELEE CHAMPIONS ---
+        "2" | "奥拉夫" | "狂战士" | "olaf"
+        | "3" | "加里奥" | "正义巨像" | "galio"
+        | "5" | "赵信" | "德邦总管" | "xinzhao"
+        | "11" | "易" | "无极剑圣" | "剑圣" | "masteryi"
+        | "12" | "阿利斯塔" | "牛头酋长" | "牛头" | "alistar"
+        | "14" | "赛恩" | "塞恩" | "亡灵战神" | "sion"
+        | "19" | "沃里克" | "祖安怒兽" | "warwick"
+        | "20" | "努努和威朗普" | "努努" | "雪原双子" | "nunu" | "nunuwillump" | "nunu&willump"
+        | "23" | "泰达米尔" | "蛮族之王" | "蛮王" | "tryndamere"
+        | "24" | "贾克斯" | "武器大师" | "jax"
+        | "27" | "辛吉德" | "炼金术士" | "炼金" | "singed"
+        | "28" | "伊芙琳" | "痛苦之拥" | "evelynn"
+        | "31" | "科加斯" | "虚空恐惧" | "大虫子" | "chogath"
+        | "32" | "阿木木" | "殇之木乃伊" | "amumu"
+        | "33" | "拉莫斯" | "披甲龙龟" | "龙龟" | "rammus"
+        | "35" | "萨科" | "恶魔小丑" | "小丑" | "shaco"
+        | "36" | "蒙多医生" | "蒙多" | "祖安狂人" | "drmundo" | "mundo"
+        | "38" | "卡萨丁" | "虚空行者" | "kassadin"
+        | "39" | "艾瑞莉娅" | "刀锋舞者" | "刀妹" | "irelia"
+        | "41" | "普朗克" | "海洋之灾" | "船长" | "gangplank"
+        | "44" | "塔里克" | "瓦洛兰之盾" | "宝石" | "taric"
+        | "48" | "特朗德尔" | "巨魔之王" | "巨魔" | "trundle"
+        | "53" | "布里茨" | "蒸汽机器人" | "机器人" | "blitzcrank"
+        | "54" | "墨菲特" | "熔岩巨兽" | "石头人" | "malphite"
+        | "55" | "卡特琳娜" | "不祥之刃" | "卡特" | "katarina"
+        | "56" | "魔腾" | "永恒梦魇" | "梦魇" | "nocturne"
+        | "57" | "茂凯" | "扭曲树精" | "大树" | "maokai"
+        | "58" | "雷克顿" | "荒漠屠夫" | "鳄鱼" | "renekton"
+        | "59" | "嘉文四世" | "德玛西亚皇子" | "皇子" | "jarvaniv"
+        | "62" | "孙悟空" | "齐天大圣" | "猴子" | "wukong" | "monkeyking"
+        | "64" | "李青" | "盲僧" | "leesin"
+        | "68" | "兰博" | "机械公敌" | "rumble"
+        | "72" | "斯卡纳" | "上古领主" | "蝎子" | "skarner"
+        | "75" | "内瑟斯" | "沙漠死神" | "狗头" | "nasus"
+        | "77" | "乌迪尔" | "兽灵行者" | "udyr"
+        | "78" | "波比" | "圣锤之毅" | "poppy"
+        | "79" | "古拉加斯" | "酒桶" | "gragas"
+        | "80" | "潘森" | "不屈之枪" | "pantheon"
+        | "82" | "莫德凯撒" | "铁铠冥魂" | "铁男" | "mordekaiser"
+        | "83" | "约里克" | "牧魂人" | "掘墓" | "yorick"
+        | "84" | "阿卡丽" | "离群之刺" | "akali"
+        | "86" | "盖伦" | "德玛西亚之力" | "garen"
+        | "89" | "蕾欧娜" | "曙光女神" | "日女" | "leona"
+        | "91" | "泰隆" | "刀锋之影" | "男刀" | "talon"
+        | "92" | "锐雯" | "放逐之刃" | "riven"
+        | "98" | "慎" | "暮光之眼" | "shen"
+        | "102" | "希瓦娜" | "龙血武姬" | "龙女" | "shyvana"
+        | "105" | "菲兹" | "潮汐海灵" | "小鱼人" | "fizz"
+        | "106" | "沃利贝尔" | "不灭狂雷" | "狗熊" | "volibear"
+        | "107" | "雷恩加尔" | "傲之追猎者" | "狮子狗" | "rengar"
+        | "111" | "诺提勒斯" | "深海泰坦" | "泰坦" | "nautilus"
+        | "113" | "瑟庄妮" | "北地之怒" | "猪妹" | "sejuani"
+        | "114" | "菲奥娜" | "无双剑姬" | "剑姬" | "fiora"
+        | "120" | "赫卡里姆" | "战争之影" | "人马" | "hecarim"
+        | "121" | "卡兹克" | "虚空掠夺者" | "螳螂" | "khazix"
+        | "122" | "德莱厄斯" | "诺克萨斯之手" | "诺手" | "darius"
+        | "131" | "黛安娜" | "皎月女神" | "皎月" | "diana"
+        | "141" | "凯隐" | "影流之镰" | "kayn"
+        | "154" | "扎克" | "生化魔人" | "zac"
+        | "157" | "亚索" | "疾风剑豪" | "yasuo"
+        | "164" | "卡蜜尔" | "青钢影" | "camille"
+        | "200" | "卑尔维斯" | "虚空女皇" | "belveth"
+        | "201" | "布隆" | "弗雷尔卓德之心" | "braum"
+        | "223" | "塔姆" | "河流之王" | "tahmkench" | "tahm"
+        | "233" | "贝蕾亚" | "狂厄蔷薇" | "briar"
+        | "234" | "佛耶戈" | "破败之王" | "viego"
+        | "238" | "劫" | "影流之主" | "zed"
+        | "240" | "克烈" | "暴怒骑士" | "kled"
+        | "245" | "艾克" | "时间刺客" | "ekko"
+        | "246" | "奇亚娜" | "元素女皇" | "qiyana"
+        | "254" | "蔚" | "皮城执法官" | "vi"
+        | "266" | "亚托克斯" | "暗裔剑魔" | "剑魔" | "aatrox"
+        | "420" | "俄洛伊" | "海兽祭司" | "illaoi"
+        | "421" | "雷克塞" | "虚空遁地兽" | "挖掘机" | "reksai"
+        | "497" | "洛" | "幻翎" | "rakan"
+        | "516" | "奥恩" | "山隐之焰" | "ornn"
+        | "517" | "塞拉斯" | "解脱者" | "sylas"
+        | "526" | "芮尔" | "镕铁少女" | "rell"
+        | "555" | "派克" | "血港鬼影" | "pyke"
+        | "777" | "永恩" | "封魔剑魂" | "yone"
+        | "799" | "安蓓萨" | "铁血狼母" | "ambessa"
+        | "875" | "瑟提" | "腕豪" | "sett"
+        | "876" | "莉莉娅" | "含羞蓓蕾" | "lillia"
+        | "887" | "格温" | "灵罗娃娃" | "gwen"
+        | "895" | "尼菈" | "不羁之悦" | "nilah"
+        | "897" | "奎桑提" | "纳祖芒荣耀" | "ksante"
+        | "904" | "亚恒" | "不落魔锋" | "zaahen"
+        | "950" | "纳亚菲利" | "百裂冥犬" | "naafiri" => Some(true),
+
+        // --- RANGED CHAMPIONS ---
+        "1" | "安妮" | "黑暗之女" | "annie"
+        | "4" | "崔斯特" | "卡牌大师" | "卡牌" | "twistedfate"
+        | "6" | "厄加特" | "无畏战车" | "urgot"
+        | "7" | "乐芙兰" | "诡术妖姬" | "妖姬" | "leblanc"
+        | "8" | "弗拉基米尔" | "猩红收割者" | "吸血鬼" | "vladimir"
+        | "9" | "费德提克" | "远古恐惧" | "稻草人" | "fiddlesticks"
+        | "10" | "凯尔" | "正义天使" | "天使" | "kayle"
+        | "13" | "瑞兹" | "符文法师" | "ryze"
+        | "15" | "希维尔" | "战争女神" | "轮子妈" | "sivir"
+        | "16" | "索拉卡" | "众星之子" | "奶妈" | "soraka"
+        | "17" | "提莫" | "迅捷斥候" | "teemo"
+        | "18" | "崔丝塔娜" | "麦林炮手" | "小炮" | "tristana"
+        | "21" | "厄运小姐" | "赏金猎人" | "女枪" | "missfortune"
+        | "22" | "艾希" | "寒冰射手" | "寒冰" | "ashe"
+        | "25" | "莫甘娜" | "堕落天使" | "morgana"
+        | "26" | "基兰" | "时光守护者" | "时光" | "zilean"
+        | "29" | "图奇" | "瘟疫之源" | "老鼠" | "twitch"
+        | "30" | "卡尔萨斯" | "死亡颂唱者" | "死歌" | "karthus"
+        | "34" | "艾尼维亚" | "冰晶凤凰" | "冰鸟" | "anivia"
+        | "37" | "娑娜" | "琴瑟仙女" | "琴女" | "sona"
+        | "40" | "迦娜" | "风暴之怒" | "风女" | "janna"
+        | "42" | "库奇" | "英勇投弹手" | "飞机" | "corki"
+        | "43" | "卡尔玛" | "天启者" | "karma"
+        | "45" | "维迦" | "邪恶小法师" | "小法" | "veigar"
+        | "50" | "斯维因" | "诺克萨斯统领" | "乌鸦" | "swain"
+        | "51" | "凯特琳" | "皮城女警" | "女警" | "caitlyn"
+        | "60" | "伊莉丝" | "蜘蛛女皇" | "蜘蛛" | "elise"
+        | "61" | "奥莉安娜" | "发条魔灵" | "发条" | "orianna"
+        | "63" | "布兰德" | "复仇焰魂" | "火男" | "brand"
+        | "67" | "薇恩" | "暗夜猎手" | "vayne"
+        | "69" | "卡西奥佩娅" | "魔蛇之拥" | "蛇女" | "cassiopeia"
+        | "74" | "黑默丁格" | "大发明家" | "大头" | "heimerdinger"
+        | "76" | "奈德丽" | "狂野女猎手" | "豹女" | "nidalee"
+        | "81" | "伊泽瑞尔" | "探险家" | "ezreal"
+        | "85" | "凯南" | "狂暴之心" | "kennen"
+        | "90" | "玛尔扎哈" | "虚空先知" | "蚂蚱" | "malzahar"
+        | "96" | "克格莫" | "深渊巨口" | "大嘴" | "kogmaw"
+        | "99" | "拉克丝" | "光辉女郎" | "光辉" | "lux"
+        | "101" | "泽拉斯" | "远古巫灵" | "xerath"
+        | "103" | "阿狸" | "九尾妖狐" | "狐狸" | "ahri"
+        | "104" | "格雷福斯" | "法外狂徒" | "男枪" | "graves"
+        | "110" | "韦鲁斯" | "惩戒之箭" | "varus"
+        | "112" | "维克托" | "奥术先驱" | "viktor"
+        | "115" | "吉格斯" | "爆破鬼才" | "炸弹人" | "ziggs"
+        | "117" | "璐璐" | "仙灵女巫" | "lulu"
+        | "119" | "德莱文" | "荣耀行刑官" | "draven"
+        | "126" | "杰斯" | "未来守护者" | "jayce"
+        | "127" | "丽桑卓" | "冰霜女巫" | "冰女" | "lissandra"
+        | "133" | "奎因" | "德玛西亚之翼" | "quinn"
+        | "134" | "辛德拉" | "暗黑元首" | "syndra"
+        | "136" | "奥瑞利安索尔" | "铸星龙王" | "龙王" | "aurelionsol"
+        | "142" | "佐伊" | "暮光星灵" | "zoe"
+        | "143" | "婕拉" | "荆棘之兴" | "zyra"
+        | "145" | "卡莎" | "虚空之女" | "kaisa"
+        | "147" | "萨勒芬妮" | "星籁歌姬" | "seraphine"
+        | "150" | "纳尔" | "迷失之牙" | "gnar"
+        | "161" | "维克兹" | "虚空之眼" | "大眼" | "velkoz"
+        | "163" | "塔莉垭" | "岩雀" | "taliyah"
+        | "166" | "阿克尚" | "影哨" | "akshan"
+        | "202" | "烬" | "戏命师" | "jhin"
+        | "203" | "千珏" | "永猎双子" | "kindred"
+        | "221" | "泽丽" | "祖安花火" | "zeri"
+        | "222" | "金克丝" | "暴走萝莉" | "jinx"
+        | "235" | "赛娜" | "涤魂圣枪" | "senna"
+        | "236" | "卢锡安" | "圣枪游侠" | "lucian"
+        | "267" | "娜美" | "唤潮鲛姬" | "nami"
+        | "268" | "阿兹尔" | "沙漠皇帝" | "沙皇" | "azir"
+        | "350" | "悠米" | "魔法猫咪" | "猫咪" | "yuumi"
+        | "360" | "莎弥拉" | "沙漠玫瑰" | "samira"
+        | "412" | "锤石" | "魂锁典狱长" | "thresh"
+        | "427" | "艾翁" | "翠神" | "ivern"
+        | "429" | "卡莉丝塔" | "复仇之矛" | "滑板鞋" | "kalista"
+        | "432" | "巴德" | "星界游神" | "bard"
+        | "498" | "霞" | "逆羽" | "xayah"
+        | "518" | "妮蔻" | "万花通灵" | "neeko"
+        | "523" | "厄斐琉斯" | "残月之肃" | "aphelios"
+        | "711" | "薇古丝" | "愁云使者" | "vex"
+        | "800" | "梅尔" | "流光镜影" | "mel"
+        | "804" | "芸阿娜" | "不破之誓" | "yunara"
+        | "805" | "洛克" | "灰烬驱魔人" | "locke"
+        | "888" | "烈娜塔戈拉斯克" | "烈娜塔" | "炼金男爵" | "renata" | "renataglasc"
+        | "893" | "阿萝拉" | "双界灵兔" | "aurora"
+        | "901" | "斯莫德" | "炽炎雏龙" | "小火龙" | "smolder"
+        | "902" | "米利欧" | "明烛" | "milio"
+        | "910" | "彗" | "异画师" | "hwei" => Some(false),
+
+        _ => None,
+    }
+}
 
 fn is_healer_champion(name: &str) -> bool {
     let lower = name.trim().to_lowercase();
@@ -895,7 +1092,7 @@ impl TacticsEngine {
             .map(|(id, _, _)| id)
             .collect();
 
-        let (core_item_ids, core_build_source, core_build_win_rate, core_build_pick_rate) =
+        let (mut core_item_ids, core_build_source, core_build_win_rate, core_build_pick_rate) =
             if let Some(ref track) = locked_track {
                 let mut blended = Vec::new();
                 let mut seen = HashSet::new();
@@ -995,6 +1192,80 @@ impl TacticsEngine {
         flex_item_ids.truncate(4);
 
         let damage_profile = infer_damage_profile(&core_item_ids, db);
+
+        // Heartsteel ("3084") & Steel Your Heart ("1152") Enemy-Melee Feasibility Advisor
+        let (effective_enemy_melee_count, hs_source) =
+            if let Some(override_cnt) = state.board.enemy_melee_override {
+                (Some(override_cnt.min(5)), "manual")
+            } else if !state.board.enemies.is_empty() {
+                let cnt = state
+                    .board
+                    .enemies
+                    .iter()
+                    .filter(|e| is_melee_champion(&e.champion_name) == Some(true))
+                    .count()
+                    .min(5) as u8;
+                (Some(cnt), "live2999")
+            } else {
+                (None, "none")
+            };
+
+        let heartsteel_advice = match effective_enemy_melee_count {
+            None => HeartsteelAdvice {
+                verdict: "unknown".to_string(),
+                badge: "点选对面近战人数 · 测算叠钢收益".to_string(),
+                enemy_melee_count: None,
+                source: hs_source.to_string(),
+                reason: "大乱斗出不出「心之钢 / 钢化你心」取决于对面近战人数：3+近战叮当爽叠，0-1近战长手拉扯极易坐牢。点击下方近战人数即可实时重算！".to_string(),
+                recommended_alt_item_id: None,
+            },
+            Some(melee_cnt) if melee_cnt >= 3 => HeartsteelAdvice {
+                verdict: "strong_buy".to_string(),
+                badge: format!("爽叠神局 · 对面{melee_cnt}近战宜出钢"),
+                enemy_melee_count: Some(melee_cnt),
+                source: hs_source.to_string(),
+                reason: format!(
+                    "敌方有 {melee_cnt} 名近战前排频繁贴脸肉搏，「心之钢」与「钢化你心」极易高频触发叠层翻倍，前排/战士强烈建议裸出！"
+                ),
+                recommended_alt_item_id: Some("3084".to_string()),
+            },
+            Some(2) => HeartsteelAdvice {
+                verdict: "situational".to_string(),
+                badge: "均衡对局 · 首件早出可叠钢".to_string(),
+                enemy_melee_count: Some(2),
+                source: hs_source.to_string(),
+                reason: "敌方 2 名近战 + 3 名远程，自身是近战前排且第 1 件早出可叠「心之钢」；若局势偏拉扯或时间已过 8 分钟建议改出狂徒铠甲。".to_string(),
+                recommended_alt_item_id: Some("3083".to_string()),
+            },
+            Some(melee_cnt) => HeartsteelAdvice {
+                verdict: "trap_avoid".to_string(),
+                badge: format!("叠钢陷阱 · 对面仅{melee_cnt}近战慎出钢"),
+                enemy_melee_count: Some(melee_cnt),
+                source: hs_source.to_string(),
+                reason: format!(
+                    "敌方仅 {melee_cnt} 名近战（多长手风筝消耗），走上去蓄力 3 秒极难摸到人，「钢化你心」任务难做完且「心之钢」叠不起来！建议跳过心之钢，改出狂徒铠甲抗消耗。"
+                ),
+                recommended_alt_item_id: Some("3083".to_string()),
+            },
+        };
+
+        let player_owns_heartsteel = state.board.owned_item_ids.iter().any(|id| id == "3084");
+        let mut swapped_heartsteel_to_warmog = false;
+        if let Some(melee_cnt) = effective_enemy_melee_count {
+            if melee_cnt <= 1 && !player_owns_heartsteel {
+                if let Some(pos) = core_item_ids.iter().position(|id| id == "3084") {
+                    let replacement = if !core_item_ids.iter().any(|id| id == "3083") {
+                        "3083"
+                    } else if !core_item_ids.iter().any(|id| id == "2502") {
+                        "2502"
+                    } else {
+                        "3065"
+                    };
+                    core_item_ids[pos] = replacement.to_string();
+                    swapped_heartsteel_to_warmog = true;
+                }
+            }
+        }
 
         // Pure OP.GG aram-mayhem profile (with hero_spells fallback for summoner spells)
         let mayhem_profile = db.mayhem_champions.champions.get(&state.hero_id).map(|raw| {
@@ -1277,6 +1548,32 @@ impl TacticsEngine {
                     score -= 50.0;
                     tag_type = CardTagType::Trap;
                     badge = "⚠️ 内部标记/非可选".to_string();
+                }
+
+                // Dynamic Heartsteel Augment ("1152" 钢化你心) enemy-melee feasibility adjustment
+                if aug_id == "1152" {
+                    if let Some(melee_cnt) = effective_enemy_melee_count {
+                        let hero_is_melee = is_melee_champion(&state.hero_id) == Some(true);
+                        if melee_cnt >= 3 {
+                            let bonus = if !hero_is_melee && player_owns_heartsteel {
+                                3.5
+                            } else {
+                                5.5
+                            };
+                            score += bonus;
+                            if tag_type != CardTagType::Pivot {
+                                tag_type = CardTagType::Synergy;
+                            }
+                            badge = format!("🔥 {melee_cnt}近战爽叠");
+                            reason = format!("🔥 多近战爽叠 · {reason}");
+                        } else if melee_cnt <= 1 && !player_owns_heartsteel {
+                            score -= 8.0;
+                            tag_type = CardTagType::Trap;
+                            badge = "⚠️ 难叠慎选".to_string();
+                            reason =
+                                format!("⚠️ 对面仅{melee_cnt}近战极难叠满任务 · {reason}");
+                        }
+                    }
                 }
 
                 EvaluatedCard {
@@ -1562,6 +1859,20 @@ impl TacticsEngine {
             }
         }
 
+        // 6e. Avoid Heartsteel vs Kite/Poke Comp (`avoid-heartsteel-kite`)
+        if swapped_heartsteel_to_warmog {
+            if let Some(melee_cnt) = effective_enemy_melee_count {
+                counter_alerts.push(CounterAlert {
+                    id: "avoid-heartsteel-kite".to_string(),
+                    badge: "⚠️ 少近战慎出心之钢".to_string(),
+                    reason: format!(
+                        "敌方仅 {melee_cnt} 名近战（多长手风筝消耗），心之钢极难蓄力叠层；建议跳过心之钢改出狂徒铠甲(3083)抗消耗保血线"
+                    ),
+                    recommended_item_ids: vec!["3083".to_string()],
+                });
+            }
+        }
+
         let late_game_decay_warning = if state.board.game_time_seconds
             > rules.scaling_decay_after_seconds
             && core_item_ids.iter().any(|id| {
@@ -1627,6 +1938,7 @@ impl TacticsEngine {
             shopping_plan,
             late_game_decay_warning,
             mayhem_profile,
+            heartsteel_advice,
         }
     }
 }
@@ -1808,6 +2120,7 @@ mod tests {
                         items: vec!["3084".to_string()],
                     },
                 ],
+                enemy_melee_override: None,
             },
             ..MatchState::default()
         };
@@ -2234,5 +2547,119 @@ mod tests {
             "Reason should cite owned item synergy: {}",
             boosted_card.reason
         );
+    }
+
+    #[test]
+    fn t02_14_is_melee_champion_covers_all_173_heroes_cn_en_and_ids() {
+        let db = load_db();
+        for (id, stat) in &db.heroes_all {
+            assert!(
+                is_melee_champion(id).is_some(),
+                "Hero ID `{id}` ({}) must be classified",
+                stat.name
+            );
+            assert!(
+                is_melee_champion(&stat.name).is_some(),
+                "Hero CN name `{}` (ID {id}) must be classified",
+                stat.name
+            );
+            assert!(
+                is_melee_champion(&stat.title).is_some(),
+                "Hero CN title `{}` (ID {id}) must be classified",
+                stat.title
+            );
+        }
+
+        for melee in [
+            "盖伦", "德莱厄斯", "塞恩", "赛恩", "瑟提", "阿木木", "劫", "盲僧", "Garen", "Sett",
+            "86", "122",
+        ] {
+            assert_eq!(
+                is_melee_champion(melee),
+                Some(true),
+                "`{melee}` should be Melee"
+            );
+        }
+        for ranged in [
+            "泽拉斯", "伊泽瑞尔", "艾希", "拉克丝", "吉格斯", "维克兹", "凯特琳", "Xerath",
+            "Ezreal", "101", "81",
+        ] {
+            assert_eq!(
+                is_melee_champion(ranged),
+                Some(false),
+                "`{ranged}` should be Ranged"
+            );
+        }
+        assert_eq!(is_melee_champion(""), None);
+    }
+
+    #[test]
+    fn t02_15_heartsteel_advisor_dynamic_impact_and_unknown_baseline() {
+        let db = load_db();
+        // Use Sion ("14") who builds Heartsteel ("3084") in core build
+        let base_state = MatchState {
+            hero_id: "14".to_string(),
+            offered_augments: vec!["1152".to_string(), "1045".to_string(), "1058".to_string()],
+            board: BoardSnapshot {
+                hero_id: "14".to_string(),
+                ..BoardSnapshot::default()
+            },
+            ..MatchState::default()
+        };
+
+        // 1. Unknown baseline (enemies empty, override None)
+        let plan_unknown = TacticsEngine::evaluate(&base_state, &db);
+        assert_eq!(plan_unknown.heartsteel_advice.verdict, "unknown");
+        assert_eq!(plan_unknown.heartsteel_advice.source, "none");
+        assert_eq!(plan_unknown.heartsteel_advice.enemy_melee_count, None);
+        let base_1152 = plan_unknown
+            .evaluated_cards
+            .iter()
+            .find(|c| c.augment_id == "1152")
+            .expect("1152 card");
+
+        // 2. 0 melee -> trap_avoid, 1152 penalized, 3084 swapped to 3083 + CounterAlert
+        let mut st_zero = base_state.clone();
+        st_zero.board.enemy_melee_override = Some(0);
+        // Ensure core build has 3084 via tank track if needed; check Sion's default or select heartsteel track
+        if !plan_unknown.core_item_ids.iter().any(|id| id == "3084") {
+            st_zero.selected_track_id = db
+                .comp_tracks
+                .tracks
+                .iter()
+                .find(|t| t.core_item_ids.iter().any(|id| id == "3084"))
+                .map(|t| t.id.clone());
+        }
+        let plan_zero = TacticsEngine::evaluate(&st_zero, &db);
+        assert_eq!(plan_zero.heartsteel_advice.verdict, "trap_avoid");
+        assert_eq!(plan_zero.heartsteel_advice.source, "manual");
+        assert_eq!(plan_zero.heartsteel_advice.enemy_melee_count, Some(0));
+        let zero_1152 = plan_zero
+            .evaluated_cards
+            .iter()
+            .find(|c| c.augment_id == "1152")
+            .expect("1152 card");
+        assert!(zero_1152.score < base_1152.score - 5.0);
+        assert_eq!(zero_1152.tag_type, CardTagType::Trap);
+        assert_eq!(zero_1152.badge, "⚠️ 难叠慎选");
+        assert!(!plan_zero.core_item_ids.iter().any(|id| id == "3084"));
+        assert!(plan_zero
+            .counter_alerts
+            .iter()
+            .any(|a| a.id == "avoid-heartsteel-kite"));
+
+        // 3. 4 melee -> strong_buy, 1152 boosted
+        let mut st_four = base_state.clone();
+        st_four.board.enemy_melee_override = Some(4);
+        let plan_four = TacticsEngine::evaluate(&st_four, &db);
+        assert_eq!(plan_four.heartsteel_advice.verdict, "strong_buy");
+        assert_eq!(plan_four.heartsteel_advice.enemy_melee_count, Some(4));
+        let four_1152 = plan_four
+            .evaluated_cards
+            .iter()
+            .find(|c| c.augment_id == "1152")
+            .expect("1152 card");
+        assert!(four_1152.score > base_1152.score + 4.0);
+        assert!(four_1152.reason.starts_with("🔥 多近战爽叠 · "));
     }
 }

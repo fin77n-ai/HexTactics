@@ -150,6 +150,7 @@ fn test_1_full_173_hero_high_throughput_latency_benchmark() {
                 owned_item_ids: owned_items,
                 ally_has_anti_heal: cycle % 3 == 0,
                 enemies,
+                enemy_melee_override: None,
             },
         };
 
@@ -254,6 +255,7 @@ fn test_2_multithreaded_session_hammer_16k_ops() {
                                     owned_item_ids: Some(owned),
                                     ally_has_anti_heal: Some(op % 2 == 0),
                                     enemies: Some(enemies),
+                                    enemy_melee_override: None,
                                 },
                             })
                         }

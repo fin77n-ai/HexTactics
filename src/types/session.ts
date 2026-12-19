@@ -82,6 +82,7 @@ export interface BoardPatchInput {
   ownedItemIds?: string[];
   allyHasAntiHeal?: boolean;
   enemies?: EnemyHeroInput[];
+  enemyMeleeOverride?: number | null;
 }
 
 export interface BoardView {
@@ -92,6 +93,7 @@ export interface BoardView {
   ownedItems: ItemSlotView[];
   allyHasAntiHeal: boolean;
   enemies: EnemyHeroInput[];
+  enemyMeleeOverride: number | null;
 }
 
 export interface RoiDiagnosticResult {
@@ -107,6 +109,16 @@ export interface TrackSummaryView {
   skillPriorityNote: string;
   isManuallySelected: boolean;
   affinityScore: number;
+  coreItemPreviews: ItemSlotView[];
+}
+
+export interface HeartsteelAdviceView {
+  verdict: 'strong_buy' | 'situational' | 'trap_avoid' | 'unknown';
+  badge: string;
+  enemyMeleeCount: number | null;
+  source: 'live2999' | 'manual' | 'none';
+  reason: string;
+  recommendedAltItem: ItemSlotView | null;
 }
 
 export interface ScoredCardView {
@@ -163,6 +175,7 @@ export interface TacticalPlanView {
   coreBuildSource: string;
   flexItems: ItemSlotView[];
   counterAlerts: CounterAlertView[];
+  heartsteelAdvice: HeartsteelAdviceView;
   lateGameDecayWarning: string | null;
   shoppingPlan: ShoppingPlanView;
 }
@@ -210,5 +223,8 @@ export type SessionCommand =
   | { type: 'toggle_hud' }
   | { type: 'toggle_drawer' }
   | { type: 'set_overlay_interactive'; interactive?: boolean }
+  | { type: 'toggle_owned_item'; itemId: string }
+  | { type: 'set_enemy_melee_count'; count: number | null }
+  | { type: 'dismiss_offer' }
   | { type: 'trigger_rescan' }
   | { type: 'reset_match' };
