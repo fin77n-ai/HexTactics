@@ -334,6 +334,10 @@ pub struct MatchState {
     pub stage: u8,
     pub owned_augments: OwnedAugments,
     pub offered_augments: Vec<String>,
+    #[serde(default)]
+    pub last_offered_augments: Vec<String>,
+    #[serde(default)]
+    pub stage_manually_locked: bool,
     pub last_offer_ms: Option<u64>,
     pub reroll_count_in_stage: u32,
     #[serde(default)]
@@ -351,6 +355,8 @@ impl Default for MatchState {
             stage: 1,
             owned_augments: Vec::new(),
             offered_augments: Vec::new(),
+            last_offered_augments: Vec::new(),
+            stage_manually_locked: false,
             last_offer_ms: None,
             reroll_count_in_stage: 0,
             provisional_auto_lock_id: None,
@@ -432,6 +438,14 @@ pub struct HeartsteelAdvice {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct RecommendedTrackDetail {
+    pub track: CompTrack,
+    pub affinity_score: f64,
+    pub live_reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TacticalPlan {
     pub hero_id: String,
     pub hero_name: String,
@@ -443,6 +457,8 @@ pub struct TacticalPlan {
     pub locked_track: Option<CompTrack>,
     pub candidate_tracks: Vec<CompTrack>,
     pub recommended_tracks: Vec<CompTrack>,
+    #[serde(default)]
+    pub recommended_track_details: Vec<RecommendedTrackDetail>,
     pub evaluated_cards: Vec<EvaluatedCard>,
     pub best_card_id: Option<String>,
     pub should_reroll: bool,

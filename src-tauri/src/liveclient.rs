@@ -127,60 +127,93 @@ pub fn build_liveclient_http_client(target_url: &str) -> Result<Client, String> 
         .map_err(|e| format!("Failed to build LiveClient HTTP client: {e}"))
 }
 
+fn normalize_player_key(s: &str) -> String {
+    s.trim().to_lowercase()
+}
+
+fn strip_riot_tag(s: &str) -> &str {
+    let trimmed = s.trim();
+    trimmed.split('#').next().unwrap_or(trimmed).trim()
+}
+
 fn player_matches_active(p: &RiotPlayer, active: &RiotActivePlayer) -> bool {
-    if !active.riot_id.is_empty() && p.riot_id == active.riot_id {
-        return true;
-    }
-    if !active.summoner_name.is_empty() && p.summoner_name == active.summoner_name {
-        return true;
-    }
-    if !active.riot_id_game_name.is_empty() && p.riot_id_game_name == active.riot_id_game_name {
-        return true;
-    }
-    // Delimited `#` prefix match (e.g. active.summoner_name = "Player#CN1" vs p.riot_id_game_name = "Player")
-    if !active.summoner_name.is_empty()
-        && !p.riot_id_game_name.is_empty()
-        && active.summoner_name.contains('#')
-        && active.summoner_name.split('#').next() == Some(p.riot_id_game_name.as_str())
-    {
-        return true;
-    }
-    if !active.riot_id.is_empty()
-        && !p.riot_id_game_name.is_empty()
-        && active.riot_id.contains('#')
-        && active.riot_id.split('#').next() == Some(p.riot_id_game_name.as_str())
-    {
-        return true;
-    }
-    false
+    let active_keys = [
+        normalize_player_key(&active.riot_id),
+        normalize_player_key(&active.summoner_name),
+        normalize_player_key(&active.riot_id_game_name),
+        normalize_player_key(strip_riot_tag(&active.riot_id)),
+        normalize_player_key(strip_riot_tag(&active.summoner_name)),
+    ];
+    let player_keys = [
+        normalize_player_key(&p.riot_id),
+        normalize_player_key(&p.summoner_name),
+        normalize_player_key(&p.riot_id_game_name),
+        normalize_player_key(strip_riot_tag(&p.riot_id)),
+        normalize_player_key(strip_riot_tag(&p.summoner_name)),
+    ];
+    active_keys
+        .iter()
+        .filter(|k| !k.is_empty())
+        .any(|ak| player_keys.iter().any(|pk| !pk.is_empty() && pk == ak))
+}
+
+fn resolve_player_hero_id(p: &RiotPlayer, db: &StatsDb) -> Option<String> {
+    db.resolve_hero_id(&p.champion_name).or_else(|| {
+        if p.raw_champion_name.is_empty() {
+            None
+        } else {
+            db.resolve_hero_id(&p.raw_champion_name).or_else(|| {
+                let stripped = p
+                    .raw_champion_name
+                    .trim()
+                    .strip_prefix("game_character_displayname_")
+                    .unwrap_or(&p.raw_champion_name);
+                db.resolve_hero_id(stripped)
+            })
+        }
+    })
 }
 
 pub fn parse_allgamedata_json(raw_json: &str, db: &StatsDb) -> Result<BoardSnapshotPatch, String> {
+    parse_allgamedata_json_with_hint(raw_json, db, None)
+}
+
+pub fn parse_allgamedata_json_with_hint(
+    raw_json: &str,
+    db: &StatsDb,
+    current_hero_id: Option<&str>,
+) -> Result<BoardSnapshotPatch, String> {
     let payload: RiotAllGameData =
         serde_json::from_str(raw_json).map_err(|e| format!("Invalid 2999 JSON: {e}"))?;
     if payload.all_players.is_empty() {
         return Err("allPlayers is empty".to_string());
     }
 
-    let active = payload
-        .active_player
-        .as_ref()
-        .ok_or_else(|| "Missing activePlayer (spectator or loading screen)".to_string())?;
-    let me = payload
-        .all_players
-        .iter()
-        .find(|p| player_matches_active(p, active))
-        .ok_or_else(|| "Unable to match activePlayer in allPlayers".to_string())?;
+    let me = if let Some(active) = payload.active_player.as_ref() {
+        payload
+            .all_players
+            .iter()
+            .find(|p| player_matches_active(p, active))
+            .or_else(|| {
+                current_hero_id.and_then(|hid| {
+                    payload
+                        .all_players
+                        .iter()
+                        .find(|p| resolve_player_hero_id(p, db).as_deref() == Some(hid))
+                })
+            })
+            .ok_or_else(|| "Unable to match activePlayer in allPlayers".to_string())?
+    } else if let Some(hid) = current_hero_id {
+        payload
+            .all_players
+            .iter()
+            .find(|p| resolve_player_hero_id(p, db).as_deref() == Some(hid))
+            .ok_or_else(|| "Missing activePlayer (spectator or loading screen)".to_string())?
+    } else {
+        return Err("Missing activePlayer (spectator or loading screen)".to_string());
+    };
 
-    let hero_id = db
-        .resolve_hero_id(&me.champion_name)
-        .or_else(|| {
-            if me.raw_champion_name.is_empty() {
-                None
-            } else {
-                db.resolve_hero_id(&me.raw_champion_name)
-            }
-        });
+    let hero_id = resolve_player_hero_id(me, db);
 
     let my_team = if me.team.is_empty() {
         "ORDER"
@@ -219,8 +252,27 @@ pub fn parse_allgamedata_json(raw_json: &str, db: &StatsDb) -> Result<BoardSnaps
                 ally_has_anti_heal = true;
             }
         } else {
+            let canonical_name = if !p.champion_name.trim().is_empty()
+                && db.resolve_hero_id(&p.champion_name).is_some()
+            {
+                p.champion_name.clone()
+            } else {
+                resolve_player_hero_id(p, db)
+                    .and_then(|hid| db.heroes_all.get(&hid).map(|h| h.name.clone()))
+                    .unwrap_or_else(|| {
+                        if !p.champion_name.trim().is_empty() {
+                            p.champion_name.clone()
+                        } else {
+                            p.raw_champion_name
+                                .trim()
+                                .strip_prefix("game_character_displayname_")
+                                .unwrap_or(&p.raw_champion_name)
+                                .to_string()
+                        }
+                    })
+            };
             enemies.push(EnemySnapshotDto {
-                champion_name: p.champion_name.clone(),
+                champion_name: canonical_name,
                 kills: p.scores.kills,
                 items: item_ids,
             });
@@ -238,7 +290,11 @@ pub fn parse_allgamedata_json(raw_json: &str, db: &StatsDb) -> Result<BoardSnaps
         hero_id,
         is_dead: me.is_dead,
         respawn_timer: me.respawn_timer.max(0.0),
-        current_gold: active.current_gold,
+        current_gold: payload
+            .active_player
+            .as_ref()
+            .map(|a| a.current_gold)
+            .unwrap_or(0.0),
         game_time_seconds: payload.game_data.map(|g| g.game_time).unwrap_or(0.0),
         owned_item_ids,
         ally_has_anti_heal,
@@ -341,7 +397,11 @@ impl LiveClient2999Sensor {
                 return None;
             }
         };
-        let patch = match parse_allgamedata_json(&body, &self.db) {
+        let patch = match parse_allgamedata_json_with_hint(
+            &body,
+            &self.db,
+            self.last_hero_id.as_deref(),
+        ) {
             Ok(p) => p,
             Err(e) => {
                 self.last_status = "degraded";
@@ -721,5 +781,82 @@ mod tests {
         assert_eq!(patch.owned_item_ids, vec!["3153"]);
         assert_eq!(patch.enemies[0].items, vec!["3084"]);
         assert!((patch.respawn_timer - 22.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn t05_tencent_riot_id_tag_and_raw_champion_name_populates_enemies_and_melee_counts() {
+        let root = resolve_project_root();
+        let db = StatsDb::load_from_root(&root).expect("StatsDb load");
+
+        let json = r#"{
+            "activePlayer": { "summonerName": "hextester#QQ9", "currentGold": 950.0 },
+            "gameData": { "gameTime": 180.0 },
+            "allPlayers": [
+                {
+                    "summonerName": "HexTester#CN1",
+                    "championName": "",
+                    "rawChampionName": "game_character_displayname_Corki",
+                    "team": "ORDER",
+                    "isDead": false,
+                    "scores": { "kills": 1 },
+                    "items": []
+                },
+                {
+                    "summonerName": "E1",
+                    "championName": "",
+                    "rawChampionName": "game_character_displayname_Darius",
+                    "team": "CHAOS",
+                    "isDead": false,
+                    "scores": { "kills": 2 },
+                    "items": []
+                },
+                {
+                    "summonerName": "E2",
+                    "championName": "",
+                    "rawChampionName": "game_character_displayname_Garen",
+                    "team": "CHAOS",
+                    "isDead": false,
+                    "scores": { "kills": 0 },
+                    "items": []
+                },
+                {
+                    "summonerName": "E3",
+                    "championName": "",
+                    "rawChampionName": "game_character_displayname_Aatrox",
+                    "team": "CHAOS",
+                    "isDead": false,
+                    "scores": { "kills": 1 },
+                    "items": []
+                },
+                {
+                    "summonerName": "E4",
+                    "championName": "",
+                    "rawChampionName": "game_character_displayname_Corki",
+                    "team": "CHAOS",
+                    "isDead": false,
+                    "scores": { "kills": 0 },
+                    "items": []
+                },
+                {
+                    "summonerName": "E5",
+                    "championName": "",
+                    "rawChampionName": "game_character_displayname_Jinx",
+                    "team": "CHAOS",
+                    "isDead": false,
+                    "scores": { "kills": 3 },
+                    "items": []
+                }
+            ]
+        }"#;
+
+        let patch = parse_allgamedata_json(json, &db).expect("parse Tencent riotId/rawChampionName");
+        assert_eq!(patch.hero_id.as_deref(), Some("42"));
+        assert_eq!(patch.enemies.len(), 5);
+        let melee_cnt = patch
+            .enemies
+            .iter()
+            .filter(|e| crate::engine::is_melee_champion(&e.champion_name) == Some(true))
+            .count();
+        assert_eq!(melee_cnt, 3);
     }
 }

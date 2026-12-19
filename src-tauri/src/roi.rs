@@ -181,8 +181,8 @@ pub const CARDS_HUD_HEIGHT_NORMAL: f64 = 176.0;
 pub const CARDS_HUD_HEIGHT_WITH_BANNER: f64 = 214.0;
 pub const TACTICS_DRAWER_WIDTH: f64 = 420.0;
 pub const TACTICS_DRAWER_HEIGHT: f64 = 740.0;
-pub const TACTICS_CAPSULE_WIDTH: f64 = 320.0;
-pub const TACTICS_CAPSULE_HEIGHT: f64 = 68.0;
+pub const TACTICS_CAPSULE_WIDTH: f64 = 296.0;
+pub const TACTICS_CAPSULE_HEIGHT: f64 = 76.0;
 
 /// Compute screen-space physical pixel bounds for the compact `cards-hud` top bar
 /// spanning across the active 3-card or 4-card `hud_anchor` boxes.
@@ -256,7 +256,7 @@ pub fn compute_drawer_physical_bounds(
 
 /// Compute screen-space physical pixel bounds for `tactics-drawer` in either:
 /// - `drawer_expanded == true`: full `420×740` (scaled) right-side tactical drawer
-/// - `drawer_expanded == false`: compact `320×68` (scaled) top-right floating capsule aligned
+/// - `drawer_expanded == false`: compact `296×76` (scaled) top-right floating capsule aligned
 ///   with the expanded drawer's right edge inside the client rect.
 pub fn compute_tactics_window_physical_bounds(
     roi: &RoiConfig,
@@ -266,6 +266,31 @@ pub fn compute_tactics_window_physical_bounds(
     win_h: u32,
     target_scale_factor: f64,
     drawer_expanded: bool,
+) -> PixelRect {
+    compute_tactics_window_physical_bounds_with_offset(
+        roi,
+        win_origin_x,
+        win_origin_y,
+        win_w,
+        win_h,
+        target_scale_factor,
+        drawer_expanded,
+        0,
+        0,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn compute_tactics_window_physical_bounds_with_offset(
+    roi: &RoiConfig,
+    win_origin_x: i32,
+    win_origin_y: i32,
+    win_w: u32,
+    win_h: u32,
+    target_scale_factor: f64,
+    drawer_expanded: bool,
+    offset_x: i32,
+    offset_y: i32,
 ) -> PixelRect {
     let rect = convert_norm_rect(&roi.tactics_drawer_anchor, win_w, win_h);
     let sf = if target_scale_factor > 0.1 {
@@ -280,7 +305,7 @@ pub fn compute_tactics_window_physical_bounds(
         .max(win_origin_x);
     let aligned_right = (expanded_x + expanded_w as i32).min(client_right - 8);
 
-    if drawer_expanded {
+    let base = if drawer_expanded {
         let desired_h = (TACTICS_DRAWER_HEIGHT * sf).round().max(1.0) as u32;
         let max_h = win_h.saturating_sub(32).max(320);
         PixelRect {
@@ -299,6 +324,22 @@ pub fn compute_tactics_window_physical_bounds(
             w: capsule_w,
             h: capsule_h,
         }
+    };
+
+    if offset_x == 0 && offset_y == 0 {
+        return base;
+    }
+
+    let min_x = win_origin_x + 4;
+    let max_x = (client_right - base.w as i32 - 4).max(min_x);
+    let min_y = win_origin_y + 4;
+    let max_y = (win_origin_y + win_h as i32 - base.h as i32 - 4).max(min_y);
+
+    PixelRect {
+        x: (base.x + offset_x).clamp(min_x, max_x),
+        y: (base.y + offset_y).clamp(min_y, max_y),
+        w: base.w,
+        h: base.h,
     }
 }
 

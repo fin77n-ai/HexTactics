@@ -24,12 +24,12 @@ const PATCH = '15.24.1';
 const DDRAGON = `https://ddragon.leagueoflegends.com/cdn/${PATCH}/img`;
 
 const HEROES: Array<HeroBrief & { skillOrder: string; coreIds: string[]; flexIds: string[]; trackIds: string[] }> = [
-  { id: '96', name: '克格莫', title: '深渊巨口', slug: 'KogMaw', winRate: 54.8, pickRate: 4.9, iconUrl: `${DDRAGON}/champion/KogMaw.png`, damageProfile: 'Hybrid', tier: 1, skillOrder: 'W > Q > E', coreIds: ['3124', '3085', '3153'], flexIds: ['3091', '3139'], trackIds: ['ethereal_onhit', 'hyper_carry'] },
-  { id: '42', name: '库奇', title: '英勇投弹手', slug: 'Corki', winRate: 51.6, pickRate: 3.4, iconUrl: `${DDRAGON}/champion/Corki.png`, damageProfile: 'AD', tier: 2, skillOrder: 'Q > E > W', coreIds: ['3078', '3042', '3031'], flexIds: ['3036', '3033'], trackIds: ['spellblade_burst', 'crit_artillery'] },
-  { id: '63', name: '布兰德', title: '复仇焰魂', slug: 'Brand', winRate: 56.2, pickRate: 6.1, iconUrl: `${DDRAGON}/champion/Brand.png`, damageProfile: 'AP', tier: 1, skillOrder: 'W > E > Q', coreIds: ['6653', '3116', '3135'], flexIds: ['3165', '3157'], trackIds: ['infernal_dot', 'burn_control'] },
-  { id: '222', name: '金克丝', title: '暴走萝莉', slug: 'Jinx', winRate: 53.9, pickRate: 7.4, iconUrl: `${DDRAGON}/champion/Jinx.png`, damageProfile: 'AD', tier: 1, skillOrder: 'Q > W > E', coreIds: ['3085', '3031', '3036'], flexIds: ['3153', '3033'], trackIds: ['hyper_carry', 'crit_artillery'] },
-  { id: '81', name: '伊泽瑞尔', title: '探险家', slug: 'Ezreal', winRate: 50.4, pickRate: 8.2, iconUrl: `${DDRAGON}/champion/Ezreal.png`, damageProfile: 'Hybrid', tier: 2, skillOrder: 'Q > E > W', coreIds: ['3078', '3042', '3036'], flexIds: ['3153', '3033'], trackIds: ['spellblade_burst', 'ethereal_onhit'] },
-  { id: '99', name: '拉克丝', title: '光辉女郎', slug: 'Lux', winRate: 53.1, pickRate: 6.8, iconUrl: `${DDRAGON}/champion/Lux.png`, damageProfile: 'AP', tier: 2, skillOrder: 'E > Q > W', coreIds: ['6655', '3089', '3135'], flexIds: ['3165', '3157'], trackIds: ['burn_control', 'infernal_dot'] },
+  { id: '96', name: '克格莫', title: '深渊巨口', slug: 'KogMaw', winRate: 0.548, pickRate: 0.049, iconUrl: `${DDRAGON}/champion/KogMaw.png`, damageProfile: 'Hybrid', tier: 1, skillOrder: 'W > Q > E', coreIds: ['3124', '3085', '3153'], flexIds: ['3091', '3139'], trackIds: ['ethereal_onhit', 'hyper_carry'] },
+  { id: '42', name: '库奇', title: '英勇投弹手', slug: 'Corki', winRate: 0.516, pickRate: 0.034, iconUrl: `${DDRAGON}/champion/Corki.png`, damageProfile: 'AD', tier: 2, skillOrder: 'Q > E > W', coreIds: ['3078', '3042', '3031'], flexIds: ['3036', '3033'], trackIds: ['spellblade_burst', 'crit_artillery'] },
+  { id: '63', name: '布兰德', title: '复仇焰魂', slug: 'Brand', winRate: 0.562, pickRate: 0.061, iconUrl: `${DDRAGON}/champion/Brand.png`, damageProfile: 'AP', tier: 1, skillOrder: 'W > E > Q', coreIds: ['6653', '3116', '3135'], flexIds: ['3165', '3157'], trackIds: ['infernal_dot', 'burn_control'] },
+  { id: '222', name: '金克丝', title: '暴走萝莉', slug: 'Jinx', winRate: 0.539, pickRate: 0.074, iconUrl: `${DDRAGON}/champion/Jinx.png`, damageProfile: 'AD', tier: 1, skillOrder: 'Q > W > E', coreIds: ['3085', '3031', '3036'], flexIds: ['3153', '3033'], trackIds: ['hyper_carry', 'crit_artillery'] },
+  { id: '81', name: '伊泽瑞尔', title: '探险家', slug: 'Ezreal', winRate: 0.504, pickRate: 0.082, iconUrl: `${DDRAGON}/champion/Ezreal.png`, damageProfile: 'Hybrid', tier: 2, skillOrder: 'Q > E > W', coreIds: ['3078', '3042', '3036'], flexIds: ['3153', '3033'], trackIds: ['spellblade_burst', 'ethereal_onhit'] },
+  { id: '99', name: '拉克丝', title: '光辉女郎', slug: 'Lux', winRate: 0.531, pickRate: 0.068, iconUrl: `${DDRAGON}/champion/Lux.png`, damageProfile: 'AP', tier: 2, skillOrder: 'E > Q > W', coreIds: ['6655', '3089', '3135'], flexIds: ['3165', '3157'], trackIds: ['burn_control', 'infernal_dot'] },
 ];
 
 const AUGMENTS: AugmentBrief[] = [
@@ -99,6 +99,7 @@ interface PreviewState {
   stage: number;
   ownedAugmentIds: string[];
   offeredAugments: string[];
+  lastOfferedAugmentIds: string[];
   selectedTrackId: string | null;
   gameTimeSeconds: number;
   currentGold: number;
@@ -110,6 +111,9 @@ interface PreviewState {
   enemyMeleeOverride: number | null;
   showHud: boolean;
   showDrawer: boolean;
+  drawerPinned: boolean;
+  drawerOffsetX: number;
+  drawerOffsetY: number;
   overlayInteractive: boolean;
   coachTip: string | null;
 }
@@ -187,6 +191,7 @@ function createDefaultState(): PreviewState {
     stage: 1,
     ownedAugmentIds: [],
     offeredAugments: ['1029', '1225', '1045'],
+    lastOfferedAugmentIds: ['1029', '1225', '1045'],
     selectedTrackId: null,
     gameTimeSeconds: 260,
     currentGold: 1800,
@@ -198,6 +203,9 @@ function createDefaultState(): PreviewState {
     enemyMeleeOverride: null,
     showHud: true,
     showDrawer: true,
+    drawerPinned: false,
+    drawerOffsetX: 0,
+    drawerOffsetY: 0,
     overlayInteractive: true,
     coachTip: '浏览器预览模式已就绪 · 启动 Tauri 桌面端可连接 2999 实时对局与屏幕 OCR',
   };
@@ -205,20 +213,33 @@ function createDefaultState(): PreviewState {
 
 function buildProjection(st: PreviewState): SessionProjection {
   const hero = HERO_MAP.get(st.heroId) ?? HEROES[0]!;
-  const bandBonus = st.band === 'top' ? 1.4 : 0;
+  const bandBonus = st.band === 'top' ? 0.014 : 0;
   const heartsteelAdvice = computeHeartsteelAdvice(st);
   const recommendedTracks: TrackSummaryView[] = hero.trackIds
     .map((tid, idx) => {
       const t = TRACKS.find((x) => x.id === tid);
       if (!t) return null;
       const synergyHits = st.ownedAugmentIds.filter((a) => t.keyAugments.includes(a)).length;
+      const itemHits = st.ownedItemIds.filter((i) => t.previewItemIds.includes(i)).length;
+      const affinityScore = Number(Math.min(99, 76 + synergyHits * 12 + itemHits * 4 - idx * 6).toFixed(1));
+      const liveReason =
+        st.selectedTrackId === t.id
+          ? '已手动锁定此流派，海克斯与出装按此流派重排'
+          : synergyHits > 0 && itemHits > 0
+            ? `已拿 ${synergyHits} 张核心海克斯 + ${itemHits} 件核心装实时重算`
+            : synergyHits > 0
+              ? `已拿 ${synergyHits} 张核心海克斯，实时适配度飙升`
+              : itemHits > 0
+                ? `已出 ${itemHits} 件核心装备，实时重算推荐`
+                : '基于当前英雄胜率与版本基准实时评估';
       return {
         id: t.id,
         name: t.name,
         archetypeHint: t.archetypeHint,
         skillPriorityNote: t.skillPriorityNote,
         isManuallySelected: st.selectedTrackId === t.id,
-        affinityScore: Number((76 + synergyHits * 12 - idx * 6).toFixed(1)),
+        affinityScore,
+        liveReason,
         coreItemPreviews: t.previewItemIds.map(itemSlot),
       };
     })
@@ -228,6 +249,7 @@ function buildProjection(st: PreviewState): SessionProjection {
   const activeTrack =
     (st.selectedTrackId ? recommendedTracks.find((t) => t.id === st.selectedTrackId) : recommendedTracks[0]) ?? null;
   const activeTrackDef = activeTrack ? TRACKS.find((t) => t.id === activeTrack.id) : null;
+  const trackShift = st.selectedTrackId ? (st.selectedTrackId.length % 5) - 2 : 0;
 
   const scoredCards: ScoredCardView[] = st.offeredAugments.map((augId, slotIndex) => {
     const aug = AUG_MAP.get(augId) ?? { id: augId, name: `海克斯 ${augId}`, rarity: 'silver' as const };
@@ -239,15 +261,15 @@ function buildProjection(st: PreviewState): SessionProjection {
     const isKey = isHeartsteelBoost || (activeTrackDef?.keyAugments.includes(augId) ?? false);
     const baseDelta = isTrap
       ? isHeartsteelAug
-        ? -3.8
-        : -4.2
+        ? -0.038
+        : -0.042
       : isHeartsteelBoost
-        ? 4.6 + bandBonus
+        ? 0.046 + bandBonus
         : isKey
-          ? 4.8 + bandBonus
+          ? 0.048 + bandBonus
           : aug.rarity === 'prismatic'
-            ? 2.4
-            : 0.9;
+            ? 0.024
+            : 0.009;
     const score = isTrap
       ? isHeartsteelAug
         ? 35
@@ -255,10 +277,8 @@ function buildProjection(st: PreviewState): SessionProjection {
       : isHeartsteelBoost
         ? 92
         : isKey
-          ? 94 - slotIndex * 2
-          : aug.rarity === 'prismatic'
-            ? 79 - slotIndex
-            : 66 - slotIndex;
+          ? Math.min(99, 94 - slotIndex * 2 + (st.selectedTrackId ? 2 : 0))
+          : Math.max(40, (aug.rarity === 'prismatic' ? 79 - slotIndex : 66 - slotIndex) + trackShift);
     const tag: CardTag = isTrap
       ? 'trap'
       : isHeartsteelBoost
@@ -297,8 +317,8 @@ function buildProjection(st: PreviewState): SessionProjection {
       name: aug.name,
       rarity: aug.rarity,
       score,
-      winRate: Number((hero.winRate + baseDelta).toFixed(1)),
-      deltaWinRate: Number(baseDelta.toFixed(1)),
+      winRate: Number((hero.winRate + baseDelta).toFixed(4)),
+      deltaWinRate: Number(baseDelta.toFixed(4)),
       games: isTrap ? 420 : 18400,
       lowSample: isTrap,
       opggEndorsed: isKey,
@@ -384,6 +404,7 @@ function buildProjection(st: PreviewState): SessionProjection {
       stage: st.stage,
       ownedAugments: st.ownedAugmentIds.map(ownedAugView),
       offeredAugments: st.offeredAugments,
+      lastOfferedAugments: st.lastOfferedAugmentIds.map(ownedAugView),
       selectedTrackId: st.selectedTrackId,
       board,
       hasLiveMatch: false,
@@ -393,7 +414,7 @@ function buildProjection(st: PreviewState): SessionProjection {
       heroName: hero.name,
       heroTitle: hero.title,
       heroIconUrl: hero.iconUrl,
-      heroBaseWinRate: Number((hero.winRate + bandBonus).toFixed(1)),
+      heroBaseWinRate: Number((hero.winRate + bandBonus).toFixed(4)),
       damageProfile: hero.damageProfile,
       activeTrack,
       recommendedTracks,
@@ -403,8 +424,8 @@ function buildProjection(st: PreviewState): SessionProjection {
       skillOrder: hero.skillOrder,
       skillPriorityNote: activeTrack?.skillPriorityNote ?? '按常规高胜加点推进',
       coreItems,
-      coreBuildWinRate: Number((hero.winRate + 3.1 + bandBonus).toFixed(1)),
-      coreBuildPickRate: 28.4,
+      coreBuildWinRate: Number((hero.winRate + 0.031 + bandBonus).toFixed(4)),
+      coreBuildPickRate: 0.284,
       coreBuildSource: activeTrack ? 'track_blended' : 'hero_stats',
       flexItems: hero.flexIds.map(itemSlot),
       counterAlerts,
@@ -415,6 +436,9 @@ function buildProjection(st: PreviewState): SessionProjection {
     ui: {
       showHud: st.showHud,
       showDrawer: st.showDrawer,
+      drawerPinned: st.drawerPinned,
+      drawerOffsetX: st.drawerOffsetX,
+      drawerOffsetY: st.drawerOffsetY,
       overlayInteractive: st.overlayInteractive,
       coachTip: st.coachTip,
       byokConfigured: false,
@@ -478,6 +502,7 @@ export function createBrowserFallback() {
             ownedAugmentIds: [...state.ownedAugmentIds, command.augmentId],
             offeredAugments: [],
             stage: state.ownedAugmentIds.length + 1,
+            showDrawer: state.drawerPinned ? state.showDrawer : false,
           };
         }
         break;
@@ -487,10 +512,26 @@ export function createBrowserFallback() {
           ownedAugmentIds: state.ownedAugmentIds.filter((id) => id !== command.augmentId),
         };
         break;
+      case 'replace_last_augment': {
+        const nextOwned =
+          state.ownedAugmentIds.length === 0
+            ? [command.augmentId]
+            : [
+                ...state.ownedAugmentIds.slice(0, -1).filter((id) => id !== command.augmentId),
+                command.augmentId,
+              ];
+        state = {
+          ...state,
+          ownedAugmentIds: nextOwned,
+          stage: Math.max(state.stage, nextOwned.length),
+        };
+        break;
+      }
       case 'offer_cards':
         state = {
           ...state,
           offeredAugments: command.augmentIds,
+          lastOfferedAugmentIds: [...command.augmentIds],
           stage: command.isReroll ? state.stage : Math.max(state.stage, state.ownedAugmentIds.length + 1),
         };
         break;
@@ -539,6 +580,18 @@ export function createBrowserFallback() {
       case 'toggle_drawer':
         state = { ...state, showDrawer: !state.showDrawer };
         break;
+      case 'set_drawer_pinned':
+        state = { ...state, drawerPinned: command.pinned ?? !state.drawerPinned };
+        break;
+      case 'nudge_drawer_offset':
+        state = command.reset
+          ? { ...state, drawerOffsetX: 0, drawerOffsetY: 0 }
+          : {
+              ...state,
+              drawerOffsetX: state.drawerOffsetX + command.dx,
+              drawerOffsetY: state.drawerOffsetY + command.dy,
+            };
+        break;
       case 'set_overlay_interactive':
         state = { ...state, overlayInteractive: command.interactive ?? !state.overlayInteractive };
         break;
@@ -562,7 +615,7 @@ export function createBrowserFallback() {
         state = { ...state, coachTip: '已触发手动重扫（预览模式下保持当前候选牌）' };
         break;
       case 'reset_match':
-        state = { ...createDefaultState(), offeredAugments: [], ownedAugmentIds: [] };
+        state = { ...createDefaultState(), offeredAugments: [], lastOfferedAugmentIds: [], ownedAugmentIds: [] };
         break;
     }
     return notify(true);

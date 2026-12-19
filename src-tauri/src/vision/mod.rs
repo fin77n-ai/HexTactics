@@ -521,6 +521,53 @@ mod tests {
         assert!(reroll_ms < 120.0);
     }
 
+    #[test]
+    fn t03_bright_snow_frame_dismisses_offer_and_rejects_single_char_dragon_soul() {
+        let root = resolve_project_root();
+        let db = StatsDb::load_from_root(&root).expect("StatsDb");
+        let mut roi_loader =
+            HotRoiLoader::load(root.join("config").join("rois.json")).expect("rois.json");
+        let roi = roi_loader.get().clone();
+        let fix_dir = root.join("tests").join("fixtures");
+
+        let twins_gold = image::open(fix_dir.join("fixture_1080p_twins_punct.png"))
+            .unwrap()
+            .to_rgba8();
+
+        let mock_ocr = MockTitleOcrAdapter::new(
+            &db.augments,
+            vec![vec![
+                "罪恶快感".to_string(),
+                "罪恶快感!".to_string(),
+                "小蜜蜂!lI".to_string(),
+            ]],
+        );
+        let mut pipeline = OfferTrackerPipeline::new(mock_ocr);
+
+        let ev1 = pipeline.process_frame(&twins_gold, &roi, false);
+        assert!(matches!(ev1.first(), Some(GameEvent::CardOffer { .. })));
+
+        // Modal closes onto bright ARAM snow (RGB 195, 205, 215) -> must emit OfferDismissed immediately
+        let snow_frame = image::RgbaImage::from_pixel(1920, 1080, image::Rgba([195, 205, 215, 255]));
+        let ev_snow = pipeline.process_frame(&snow_frame, &roi, false);
+        assert!(
+            matches!(ev_snow.first(), Some(GameEvent::OfferDismissed)),
+            "Expected OfferDismissed on bright snow frame, got: {ev_snow:?}"
+        );
+        assert!(pipeline.active_tracker().is_none());
+
+        // Single floating CJK char "龙" or "魂" must NEVER match 4-char dragon soul augments
+        let dict = ocr::build_dict(&db.augments);
+        assert!(
+            ocr::match_augment("龙", Some(crate::domain::AugmentRarity::Silver), &dict).is_none(),
+            "Single char '龙' must not match any 4-char dragon soul augment"
+        );
+        assert!(
+            ocr::match_augment("魂", Some(crate::domain::AugmentRarity::Silver), &dict).is_none(),
+            "Single char '魂' must not match any 4-char dragon soul augment"
+        );
+    }
+
     #[cfg(windows)]
     #[test]
     fn t03_real_cn_2k_live_border_and_ocr() {

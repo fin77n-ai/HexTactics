@@ -136,6 +136,8 @@ fn test_1_full_173_hero_high_throughput_latency_benchmark() {
             stage,
             owned_augments,
             offered_augments,
+            last_offered_augments: Vec::new(),
+            stage_manually_locked: false,
             band,
             selected_track_id: None,
             provisional_auto_lock_id: None,

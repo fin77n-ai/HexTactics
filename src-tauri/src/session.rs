@@ -113,6 +113,9 @@ pub enum SessionCommand {
     LockAugment {
         augment_id: String,
     },
+    ReplaceLastAugment {
+        augment_id: String,
+    },
     RemoveAugment {
         augment_id: String,
     },
@@ -136,6 +139,18 @@ pub enum SessionCommand {
     },
     ToggleHud,
     ToggleDrawer,
+    SetDrawerPinned {
+        #[serde(default)]
+        pinned: Option<bool>,
+    },
+    NudgeDrawerOffset {
+        #[serde(default)]
+        dx: i32,
+        #[serde(default)]
+        dy: i32,
+        #[serde(default)]
+        reset: bool,
+    },
     SetOverlayInteractive {
         #[serde(default)]
         interactive: Option<bool>,
@@ -183,6 +198,8 @@ pub struct MatchStateView {
     pub stage: u8,
     pub owned_augments: Vec<OwnedAugmentView>,
     pub offered_augments: Vec<String>,
+    #[serde(default)]
+    pub last_offered_augments: Vec<OwnedAugmentView>,
     pub selected_track_id: Option<String>,
     pub board: BoardView,
     pub has_live_match: bool,
@@ -197,6 +214,8 @@ pub struct TrackSummaryView {
     pub skill_priority_note: String,
     pub is_manually_selected: bool,
     pub affinity_score: f64,
+    #[serde(default)]
+    pub live_reason: String,
     #[serde(default)]
     pub core_item_previews: Vec<ItemSlotView>,
 }
@@ -284,6 +303,9 @@ pub struct TacticalPlanView {
 pub struct UiStateView {
     pub show_hud: bool,
     pub show_drawer: bool,
+    pub drawer_pinned: bool,
+    pub drawer_offset_x: i32,
+    pub drawer_offset_y: i32,
     pub overlay_interactive: bool,
     pub coach_tip: Option<String>,
     pub byok_configured: bool,
@@ -313,6 +335,9 @@ pub struct TacticalSession {
     state: MatchState,
     show_hud: bool,
     show_drawer: bool,
+    drawer_pinned: bool,
+    drawer_offset_x: i32,
+    drawer_offset_y: i32,
     overlay_interactive: bool,
     coach_tip: Option<String>,
     byok_configured: bool,
@@ -329,6 +354,8 @@ impl TacticalSession {
             stage: 1,
             owned_augments: Vec::new(),
             offered_augments: Vec::new(),
+            last_offered_augments: Vec::new(),
+            stage_manually_locked: false,
             last_offer_ms: None,
             reroll_count_in_stage: 0,
             provisional_auto_lock_id: None,
@@ -340,6 +367,9 @@ impl TacticalSession {
             state,
             show_hud: true,
             show_drawer: false,
+            drawer_pinned: false,
+            drawer_offset_x: 0,
+            drawer_offset_y: 0,
             overlay_interactive: true,
             coach_tip: None,
             byok_configured: false,
@@ -403,6 +433,9 @@ impl TacticalSession {
     pub fn lock_offered_slot(&mut self, slot_index: usize) -> Option<SessionProjection> {
         let aug_id = self.state.offered_augments.get(slot_index)?.clone();
         self.state = lock_augment(&self.state, &aug_id);
+        if !self.drawer_pinned {
+            self.show_drawer = false;
+        }
         Some(self.projection())
     }
 
@@ -523,6 +556,7 @@ impl TacticalSession {
                     self.state.hero_id = hero_id.clone();
                     self.state.board.hero_id = hero_id;
                     self.state.selected_track_id = None;
+                    self.overlay_interactive = true;
                 }
             }
             SessionCommand::SetBand { band } => {
@@ -557,7 +591,23 @@ impl TacticalSession {
                 }
             }
             SessionCommand::LockAugment { augment_id } => {
+                let had_offer = !self.state.offered_augments.is_empty();
                 self.state = lock_augment(&self.state, &augment_id);
+                if had_offer && !self.drawer_pinned {
+                    self.show_drawer = false;
+                }
+            }
+            SessionCommand::ReplaceLastAugment { augment_id } => {
+                if !self.state.owned_augments.iter().any(|id| id == &augment_id) {
+                    if let Some(last) = self.state.owned_augments.last_mut() {
+                        *last = augment_id;
+                    } else {
+                        self.state.owned_augments.push(augment_id);
+                    }
+                }
+                self.state.provisional_auto_lock_id = None;
+                self.state.stage_manually_locked = true;
+                self.state.offered_augments.clear();
             }
             SessionCommand::RemoveAugment { augment_id } => {
                 self.state.owned_augments.retain(|id| id != &augment_id);
@@ -592,6 +642,9 @@ impl TacticalSession {
             }
             SessionCommand::DismissOffer => {
                 self.state.offered_augments.clear();
+                if !self.drawer_pinned {
+                    self.show_drawer = false;
+                }
             }
             SessionCommand::UpdateBoard { patch } => {
                 self.apply_board_patch(patch);
@@ -604,6 +657,24 @@ impl TacticalSession {
             }
             SessionCommand::ToggleDrawer => {
                 self.show_drawer = !self.show_drawer;
+                if self.show_drawer {
+                    self.overlay_interactive = true;
+                }
+            }
+            SessionCommand::SetDrawerPinned { pinned } => {
+                self.drawer_pinned = pinned.unwrap_or(!self.drawer_pinned);
+                if self.drawer_pinned {
+                    self.show_drawer = true;
+                }
+            }
+            SessionCommand::NudgeDrawerOffset { dx, dy, reset } => {
+                if reset {
+                    self.drawer_offset_x = 0;
+                    self.drawer_offset_y = 0;
+                } else {
+                    self.drawer_offset_x = (self.drawer_offset_x + dx).clamp(-1600, 400);
+                    self.drawer_offset_y = (self.drawer_offset_y + dy).clamp(-300, 800);
+                }
             }
             SessionCommand::SetOverlayInteractive { interactive } => {
                 self.overlay_interactive = interactive.unwrap_or(!self.overlay_interactive);
@@ -626,6 +697,7 @@ impl TacticalSession {
                 self.has_live_match = false;
                 self.announced_opening = false;
                 self.coach_tip = None;
+                self.overlay_interactive = true;
             }
         }
         self.projection()
@@ -642,9 +714,15 @@ impl TacticalSession {
             }
             crate::sensor::GameEvent::OfferDismissed => {
                 self.state.offered_augments.clear();
+                if !self.drawer_pinned {
+                    self.show_drawer = false;
+                }
             }
             crate::sensor::GameEvent::CardAutoPicked { augment_id } => {
                 self.state = auto_lock_augment(&self.state, &augment_id);
+                if !self.drawer_pinned {
+                    self.show_drawer = false;
+                }
             }
             crate::sensor::GameEvent::BoardUpdated {
                 snapshot,
@@ -667,11 +745,13 @@ impl TacticalSession {
                     };
                     self.announced_opening = false;
                     self.coach_tip = None;
+                    self.overlay_interactive = true;
                 }
                 if let Some(hero_id) = snapshot.hero_id {
                     if self.db.heroes_all.contains_key(&hero_id) {
                         if self.state.hero_id != hero_id {
                             self.state.selected_track_id = None;
+                            self.overlay_interactive = true;
                         }
                         self.state.hero_id = hero_id.clone();
                         self.state.board.hero_id = hero_id;
@@ -879,9 +959,14 @@ impl TacticalSession {
         }
     }
 
-    fn build_track_summary(&self, track: &CompTrack, rank_idx: usize) -> TrackSummaryView {
+    fn build_track_summary(
+        &self,
+        track: &CompTrack,
+        affinity_score: f64,
+        live_reason: String,
+    ) -> TrackSummaryView {
         let is_manual = self.state.selected_track_id.as_deref() == Some(track.id.as_str());
-        let affinity_score = (100.0 - (rank_idx as f64) * 8.0).max(50.0);
+        let rounded_score = (affinity_score * 10.0).round() / 10.0;
         let core_item_previews = track
             .core_item_ids
             .iter()
@@ -894,7 +979,8 @@ impl TacticalSession {
             archetype_hint: track.archetype_hint.clone(),
             skill_priority_note: track.skill_priority_note.clone(),
             is_manually_selected: is_manual,
-            affinity_score,
+            affinity_score: rounded_score,
+            live_reason,
             core_item_previews,
         }
     }
@@ -938,12 +1024,27 @@ impl TacticalSession {
             })
             .collect();
 
+        let last_offered_augments = self
+            .state
+            .last_offered_augments
+            .iter()
+            .map(|id| {
+                let meta = self.db.augments.get(id);
+                OwnedAugmentView {
+                    id: id.clone(),
+                    name: meta.map(|m| m.name.clone()).unwrap_or_else(|| id.clone()),
+                    rarity: meta.map(|m| m.rarity).unwrap_or(AugmentRarity::Gold),
+                }
+            })
+            .collect();
+
         let state_view = MatchStateView {
             hero_id: self.state.hero_id.clone(),
             band: self.state.band,
             stage: self.state.stage,
             owned_augments,
             offered_augments: self.state.offered_augments.clone(),
+            last_offered_augments,
             selected_track_id: self.state.selected_track_id.clone(),
             board: BoardView {
                 game_time_seconds: self.state.board.game_time_seconds,
@@ -1063,15 +1164,22 @@ impl TacticalSession {
             hero_icon_url: StatsDb::hero_icon_url(&plan.hero_id),
             hero_base_win_rate: plan.hero_base_win_rate,
             damage_profile,
-            active_track: plan
-                .locked_track
-                .as_ref()
-                .map(|t| self.build_track_summary(t, 0)),
+            active_track: plan.locked_track.as_ref().map(|t| {
+                let detail = plan
+                    .recommended_track_details
+                    .iter()
+                    .find(|d| d.track.id == t.id);
+                let (score, reason) = detail
+                    .map(|d| (d.affinity_score, d.live_reason.clone()))
+                    .unwrap_or_else(|| (85.0, "手动锁定流派".to_string()));
+                self.build_track_summary(t, score, reason)
+            }),
             recommended_tracks: plan
-                .recommended_tracks
+                .recommended_track_details
                 .iter()
-                .enumerate()
-                .map(|(i, t)| self.build_track_summary(t, i))
+                .map(|d| {
+                    self.build_track_summary(&d.track, d.affinity_score, d.live_reason.clone())
+                })
                 .collect(),
             scored_cards,
             should_reroll: plan.should_reroll,
@@ -1124,6 +1232,9 @@ impl TacticalSession {
             ui: UiStateView {
                 show_hud: self.show_hud,
                 show_drawer: self.show_drawer,
+                drawer_pinned: self.drawer_pinned,
+                drawer_offset_x: self.drawer_offset_x,
+                drawer_offset_y: self.drawer_offset_y,
                 overlay_interactive: self.overlay_interactive,
                 coach_tip: self.coach_tip.clone(),
                 byok_configured: self.byok_configured,
@@ -1191,6 +1302,10 @@ mod tests {
             r#"{"type":"load_preset","presetId":"kogmaw_prismatic_open"}"#,
             r#"{"type":"toggle_hud"}"#,
             r#"{"type":"toggle_drawer"}"#,
+            r#"{"type":"set_drawer_pinned","pinned":true}"#,
+            r#"{"type":"set_drawer_pinned","pinned":false}"#,
+            r#"{"type":"nudge_drawer_offset","dx":-120,"dy":80}"#,
+            r#"{"type":"nudge_drawer_offset","reset":true}"#,
             r#"{"type":"set_overlay_interactive"}"#,
             r#"{"type":"set_overlay_interactive","interactive":true}"#,
             r#"{"type":"trigger_rescan"}"#,
@@ -1268,5 +1383,226 @@ mod tests {
         assert_eq!(p5.state.board.enemy_melee_override, Some(4));
         let p6 = session.apply_command(SessionCommand::ResetMatch);
         assert_eq!(p6.state.board.enemy_melee_override, None);
+    }
+
+    #[test]
+    fn switching_tracks_recalculates_non_whitelist_candidate_augment_scores_and_reasons() {
+        let mut session = make_session();
+        session.apply_command(SessionCommand::SelectHero {
+            hero_id: "96".to_string(),
+        });
+
+        // Pick 2 opposite-archetype tracks (AD on-hit vs AP mage) and 3 non-whitelist augments
+        let db = Arc::clone(&session.db);
+        let ta = db
+            .comp_tracks
+            .tracks
+            .iter()
+            .find(|t| {
+                t.core_item_ids
+                    .iter()
+                    .any(|id| id == "3153" || id == "3124" || id == "3031")
+            })
+            .expect("AD track");
+        let tb = db
+            .comp_tracks
+            .tracks
+            .iter()
+            .find(|t| {
+                t.id != ta.id
+                    && t.core_item_ids
+                        .iter()
+                        .any(|id| id == "6653" || id == "3089" || id == "6655")
+            })
+            .expect("AP track");
+        let track_a = ta.id.as_str();
+        let track_b = tb.id.as_str();
+
+        let mut scored_non_whitelist: Vec<(String, f64)> = db
+            .augment_item_fit
+            .keys()
+            .filter(|id| {
+                !ta.pivot_augment_ids.contains(id)
+                    && !ta.synergy_augment_ids.contains(id)
+                    && !ta.anti_trap_augment_ids.contains(id)
+                    && !tb.pivot_augment_ids.contains(id)
+                    && !tb.synergy_augment_ids.contains(id)
+                    && !tb.anti_trap_augment_ids.contains(id)
+                    && db.augments.contains_key(*id)
+            })
+            .map(|id| {
+                let (fa, _) = db.track_augment_empirical_fit("96", id, &ta.core_item_ids);
+                let (fb, _) = db.track_augment_empirical_fit("96", id, &tb.core_item_ids);
+                (id.clone(), (fa - fb).abs())
+            })
+            .collect();
+        scored_non_whitelist
+            .sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        let non_whitelist: Vec<String> = scored_non_whitelist
+            .into_iter()
+            .take(3)
+            .map(|(id, _)| id)
+            .collect();
+        assert_eq!(non_whitelist.len(), 3);
+
+        session.apply_command(SessionCommand::OfferCards {
+            augment_ids: non_whitelist.clone(),
+            is_reroll: false,
+        });
+
+        let p_ad = session.apply_command(SessionCommand::SelectTrack {
+            track_id: Some(track_a.to_string()),
+        });
+        let p_ap = session.apply_command(SessionCommand::SelectTrack {
+            track_id: Some(track_b.to_string()),
+        });
+
+        let mut any_score_changed = false;
+        let mut any_reason_changed = false;
+        for aug_id in &non_whitelist {
+            let ca = p_ad
+                .plan
+                .scored_cards
+                .iter()
+                .find(|c| &c.augment_id == aug_id)
+                .unwrap();
+            let cb = p_ap
+                .plan
+                .scored_cards
+                .iter()
+                .find(|c| &c.augment_id == aug_id)
+                .unwrap();
+            if (ca.score - cb.score).abs() >= 0.25 {
+                any_score_changed = true;
+            }
+            if ca.rationale != cb.rationale {
+                any_reason_changed = true;
+            }
+        }
+        assert!(
+            any_score_changed,
+            "switching tracks must change scores of non-whitelist candidate augments"
+        );
+        assert!(
+            any_reason_changed,
+            "switching tracks must update rationale of non-whitelist candidate augments"
+        );
+    }
+
+    #[test]
+    fn smart_auto_recommended_tracks_use_dynamic_affinity_and_live_reason() {
+        let mut session = make_session();
+        let p0 = session.projection();
+        assert!(p0.plan.recommended_tracks.len() >= 3);
+        // Must NOT be hardcoded 100, 92, 84
+        let scores0: Vec<f64> = p0
+            .plan
+            .recommended_tracks
+            .iter()
+            .map(|t| t.affinity_score)
+            .collect();
+        assert_ne!(scores0, vec![100.0, 92.0, 84.0]);
+        assert!(!p0.plan.recommended_tracks[0].live_reason.is_empty());
+
+        // Lock an augment and toggle an owned item -> affinity and live_reason update dynamically
+        let p1 = session.apply_command(SessionCommand::LockAugment {
+            augment_id: "1029".to_string(),
+        });
+        let p2 = session.apply_command(SessionCommand::ToggleOwnedItem {
+            item_id: "3153".to_string(),
+        });
+        let p3 = session.apply_command(SessionCommand::SetEnemyMeleeCount { count: Some(4) });
+
+        assert_ne!(
+            p0.plan.recommended_tracks[0].affinity_score,
+            p1.plan.recommended_tracks[0].affinity_score
+        );
+        assert!(
+            p2.plan.recommended_tracks[0].live_reason.contains("已拿")
+                || p2.plan.recommended_tracks[0].live_reason.contains("已出"),
+            "expected live_reason to reflect owned augment/item, got: {}",
+            p2.plan.recommended_tracks[0].live_reason
+        );
+        assert!(p3.plan.active_track.is_some());
+    }
+
+    #[test]
+    fn drawer_auto_collapses_after_pick_or_dismiss_unless_pinned() {
+        let mut session = make_session();
+
+        // Expand drawer + offer cards -> LockAugment auto-collapses when unpinned
+        let p_open = session.apply_command(SessionCommand::ToggleDrawer);
+        assert!(p_open.ui.show_drawer);
+        assert!(!p_open.ui.drawer_pinned);
+        session.apply_command(SessionCommand::OfferCards {
+            augment_ids: vec!["1029".to_string(), "1045".to_string(), "1058".to_string()],
+            is_reroll: false,
+        });
+        let p_after_lock = session.apply_command(SessionCommand::LockAugment {
+            augment_id: "1029".to_string(),
+        });
+        assert!(!p_after_lock.ui.show_drawer);
+
+        // Expand drawer + offer cards -> DismissOffer auto-collapses when unpinned
+        session.apply_command(SessionCommand::ToggleDrawer);
+        session.apply_command(SessionCommand::OfferCards {
+            augment_ids: vec!["1045".to_string(), "1058".to_string(), "1088".to_string()],
+            is_reroll: false,
+        });
+        let p_after_dismiss = session.apply_command(SessionCommand::DismissOffer);
+        assert!(!p_after_dismiss.ui.show_drawer);
+
+        // Pin drawer -> LockAugment & DismissOffer keep show_drawer == true
+        let p_pin = session.apply_command(SessionCommand::SetDrawerPinned { pinned: Some(true) });
+        assert!(p_pin.ui.drawer_pinned);
+        assert!(p_pin.ui.show_drawer);
+        session.apply_command(SessionCommand::OfferCards {
+            augment_ids: vec!["1045".to_string(), "1058".to_string(), "1088".to_string()],
+            is_reroll: false,
+        });
+        let p_pinned_lock = session.apply_command(SessionCommand::LockAugment {
+            augment_id: "1045".to_string(),
+        });
+        assert!(p_pinned_lock.ui.show_drawer);
+        session.apply_command(SessionCommand::OfferCards {
+            augment_ids: vec!["1058".to_string(), "1088".to_string(), "1129".to_string()],
+            is_reroll: false,
+        });
+        let p_pinned_dismiss = session.apply_command(SessionCommand::DismissOffer);
+        assert!(p_pinned_dismiss.ui.show_drawer);
+    }
+
+    #[test]
+    fn manual_lock_blocks_late_auto_pick_and_replace_last_augment_swaps_card() {
+        let mut session = make_session();
+
+        let p_offer = session.apply_command(SessionCommand::OfferCards {
+            augment_ids: vec!["1029".to_string(), "1045".to_string(), "1058".to_string()],
+            is_reroll: false,
+        });
+        assert_eq!(p_offer.state.last_offered_augments.len(), 3);
+
+        // User manually locks "1029"
+        let p_lock = session.apply_command(SessionCommand::LockAugment {
+            augment_id: "1029".to_string(),
+        });
+        assert_eq!(p_lock.state.owned_augments.len(), 1);
+        assert_eq!(p_lock.state.owned_augments[0].id, "1029");
+        assert_eq!(p_lock.state.last_offered_augments.len(), 3);
+
+        // Delayed 320ms vision CardAutoPicked must NOT inject a second augment in the same stage
+        let p_after_auto = session.apply_sensor_event(crate::sensor::GameEvent::CardAutoPicked {
+            augment_id: "1058".to_string(),
+        });
+        assert_eq!(p_after_auto.state.owned_augments.len(), 1);
+        assert_eq!(p_after_auto.state.owned_augments[0].id, "1029");
+
+        // ReplaceLastAugment swaps the last owned augment cleanly
+        let p_replaced = session.apply_command(SessionCommand::ReplaceLastAugment {
+            augment_id: "1045".to_string(),
+        });
+        assert_eq!(p_replaced.state.owned_augments.len(), 1);
+        assert_eq!(p_replaced.state.owned_augments[0].id, "1045");
+        assert!(p_replaced.state.offered_augments.is_empty());
     }
 }

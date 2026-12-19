@@ -31,15 +31,29 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
+enum PresenterWake {
+    Sensor(GameEvent),
+    UiSync,
+}
+
 pub struct AppRuntime {
     pub session: Mutex<TacticalSession>,
     pub vision_rescan: Arc<AtomicBool>,
     pub live_rescan: Arc<AtomicBool>,
     pub shutdown: Arc<AtomicBool>,
     pub fixture_replay_mode: bool,
+    presenter_wake: Mutex<Option<mpsc::Sender<PresenterWake>>>,
 }
 
 pub type SharedRuntime = Arc<AppRuntime>;
+
+fn wake_presenter(runtime: &SharedRuntime) {
+    if let Ok(guard) = runtime.presenter_wake.lock() {
+        if let Some(ref tx) = *guard {
+            let _ = tx.send(PresenterWake::UiSync);
+        }
+    }
+}
 
 fn apply_overlay_interactivity(app: &AppHandle, interactive: bool) {
     for label in ["cards-hud", "tactics-drawer"] {
@@ -74,6 +88,7 @@ fn dispatch_and_broadcast(
     }
 
     let _ = app.emit("session:updated", &proj);
+    wake_presenter(runtime);
     Ok(proj)
 }
 
@@ -205,6 +220,7 @@ fn handle_global_shortcut(app: &AppHandle, runtime: &SharedRuntime, shortcut: &S
                 .and_then(|mut s| s.lock_offered_slot(idx));
             if let Some(proj) = proj {
                 let _ = app.emit("session:updated", &proj);
+                wake_presenter(runtime);
             }
         }
         Code::KeyH => {
@@ -298,6 +314,20 @@ fn show_workbench(app: &AppHandle) {
 fn setup_tray(app: &AppHandle, runtime: SharedRuntime) -> tauri::Result<()> {
     let show_console =
         MenuItem::with_id(app, "show_console", "打开海斗参谋主控台", true, None::<&str>)?;
+    let toggle_drawer = MenuItem::with_id(
+        app,
+        "toggle_drawer",
+        "展开/收起右侧战术抽屉 (Ctrl+Alt+T)",
+        true,
+        None::<&str>,
+    )?;
+    let reset_overlay = MenuItem::with_id(
+        app,
+        "reset_overlay",
+        "重置浮窗位置并恢复可点击",
+        true,
+        None::<&str>,
+    )?;
     let toggle_click = MenuItem::with_id(
         app,
         "toggle_click",
@@ -313,7 +343,17 @@ fn setup_tray(app: &AppHandle, runtime: SharedRuntime) -> tauri::Result<()> {
         None::<&str>,
     )?;
     let quit = MenuItem::with_id(app, "quit", "退出 HexTactics", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&show_console, &toggle_click, &toggle_hud, &quit])?;
+    let menu = Menu::with_items(
+        app,
+        &[
+            &show_console,
+            &toggle_drawer,
+            &reset_overlay,
+            &toggle_click,
+            &toggle_hud,
+            &quit,
+        ],
+    )?;
 
     let rt_menu = Arc::clone(&runtime);
     let mut builder = TrayIconBuilder::new()
@@ -321,6 +361,27 @@ fn setup_tray(app: &AppHandle, runtime: SharedRuntime) -> tauri::Result<()> {
         .tooltip("HexTactics · 海斗参谋")
         .on_menu_event(move |app, event| match event.id.as_ref() {
             "show_console" => show_workbench(app),
+            "toggle_drawer" => {
+                let _ = dispatch_and_broadcast(app, &rt_menu, SessionCommand::ToggleDrawer);
+            }
+            "reset_overlay" => {
+                let _ = dispatch_and_broadcast(
+                    app,
+                    &rt_menu,
+                    SessionCommand::NudgeDrawerOffset {
+                        dx: 0,
+                        dy: 0,
+                        reset: true,
+                    },
+                );
+                let _ = dispatch_and_broadcast(
+                    app,
+                    &rt_menu,
+                    SessionCommand::SetOverlayInteractive {
+                        interactive: Some(true),
+                    },
+                );
+            }
             "toggle_click" => {
                 let _ = dispatch_and_broadcast(
                     app,
@@ -390,6 +451,7 @@ pub fn run() {
         live_rescan: Arc::clone(&live_rescan),
         shutdown: Arc::clone(&shutdown),
         fixture_replay_mode: is_replay,
+        presenter_wake: Mutex::new(None),
     });
 
     let rt_hotkey = Arc::clone(&runtime);
@@ -458,8 +520,11 @@ pub fn run() {
                 session.set_byok_configured(byok_cfg.enabled && !byok_cfg.api_key.trim().is_empty());
             }
 
-            // Lock-free mpsc channel for instant wakeup between Vision, 2999 LiveClient, and Presenter
-            let (event_tx, event_rx) = mpsc::channel::<GameEvent>();
+            // Lock-free mpsc channel for instant wakeup between Vision, 2999 LiveClient, UI commands, and Presenter
+            let (event_tx, event_rx) = mpsc::channel::<PresenterWake>();
+            if let Ok(mut wake_slot) = rt_setup.presenter_wake.lock() {
+                *wake_slot = Some(event_tx.clone());
+            }
 
             if is_replay {
                 let tx_replay = event_tx.clone();
@@ -492,7 +557,7 @@ pub fn run() {
                                 replay.trigger_rescan();
                             }
                             for ev in replay.try_poll() {
-                                let _ = tx_replay.send(ev);
+                                let _ = tx_replay.send(PresenterWake::Sensor(ev));
                             }
                             std::thread::sleep(Duration::from_millis(120));
                         }
@@ -567,7 +632,7 @@ pub fn run() {
                                     vision.trigger_rescan();
                                 }
                                 for ev in vision.try_poll() {
-                                    let _ = tx_vision.send(ev);
+                                    let _ = tx_vision.send(PresenterWake::Sensor(ev));
                                 }
                                 let health = vision.health();
                                 let next_health = (health.status.to_string(), health.detail);
@@ -627,7 +692,7 @@ pub fn run() {
                                 live.trigger_rescan();
                             }
                             for ev in live.try_poll() {
-                                let _ = tx_live.send(ev);
+                                let _ = tx_live.send(PresenterWake::Sensor(ev));
                             }
                             let health = live.health();
                             let next_health = (health.status.to_string(), health.detail);
@@ -672,10 +737,14 @@ pub fn run() {
                     let mut shortcuts_active = false;
 
                     while !stop_p.load(Ordering::Relaxed) {
-                        if let Ok(first_ev) = event_rx.recv_timeout(Duration::from_millis(180)) {
-                            dispatch_sensor_event(first_ev, &handle, &rt_p, &byok_cfg);
-                            while let Ok(more_ev) = event_rx.try_recv() {
-                                dispatch_sensor_event(more_ev, &handle, &rt_p, &byok_cfg);
+                        if let Ok(first_wake) = event_rx.recv_timeout(Duration::from_millis(180)) {
+                            if let PresenterWake::Sensor(ev) = first_wake {
+                                dispatch_sensor_event(ev, &handle, &rt_p, &byok_cfg);
+                            }
+                            while let Ok(more_wake) = event_rx.try_recv() {
+                                if let PresenterWake::Sensor(ev) = more_wake {
+                                    dispatch_sensor_event(ev, &handle, &rt_p, &byok_cfg);
+                                }
                             }
                         }
 
@@ -690,6 +759,8 @@ pub fn run() {
                                     has_reroll_banner: proj.plan.should_reroll,
                                     user_show_hud: proj.ui.show_hud,
                                     user_show_drawer: proj.ui.show_drawer,
+                                    drawer_offset_x: proj.ui.drawer_offset_x,
+                                    drawer_offset_y: proj.ui.drawer_offset_y,
                                     fixture_replay_mode: rt_p.fixture_replay_mode,
                                     interaction_mode: if proj.ui.overlay_interactive {
                                         OverlayInteractionMode::Interactive
@@ -704,6 +775,8 @@ pub fn run() {
                                 has_reroll_banner: false,
                                 user_show_hud: true,
                                 user_show_drawer: false,
+                                drawer_offset_x: 0,
+                                drawer_offset_y: 0,
                                 fixture_replay_mode: rt_p.fixture_replay_mode,
                                 interaction_mode: OverlayInteractionMode::Interactive,
                             });

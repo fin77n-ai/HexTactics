@@ -34,6 +34,7 @@ import type {
   SessionProjection,
 } from '../types/session';
 import { BattlegroundsWorkbench } from './BattlegroundsWorkbench';
+import { formatRatePct } from '../utils/format';
 import { CardsHud } from './CardsHud';
 import { AugmentBadge, GameAvatar } from './GameIcons';
 import { OverlayInspector } from './OverlayInspector';
@@ -461,7 +462,7 @@ export function ConsoleWorkspace({
                     全英雄实时检索 ({catalog.heroes.length})
                   </span>
                   <span className="font-mono text-[11px] tabular-nums text-slate-400">
-                    当前：{plan.heroName} · WR {plan.heroBaseWinRate.toFixed(1)}%
+                    当前：{plan.heroName} · WR {formatRatePct(plan.heroBaseWinRate)}
                   </span>
                 </div>
 
@@ -517,7 +518,7 @@ export function ConsoleWorkspace({
                           )}
                         </div>
                         <div className="font-mono text-xs tabular-nums text-slate-300">
-                          {h.winRate.toFixed(1)}%
+                          {formatRatePct(h.winRate)}
                         </div>
                       </div>
                     </button>
@@ -684,6 +685,7 @@ export function ConsoleWorkspace({
                   onSelectTrack={(trackId) => onDispatch({ type: 'select_track', trackId })}
                   onLockAugment={(augmentId) => onDispatch({ type: 'lock_augment', augmentId })}
                   onRemoveAugment={(augmentId) => onDispatch({ type: 'remove_augment', augmentId })}
+                  onReplaceLastAugment={(augmentId) => onDispatch({ type: 'replace_last_augment', augmentId })}
                   onToggleOwnedItem={(itemId) => onDispatch({ type: 'toggle_owned_item', itemId })}
                   onSetEnemyMeleeCount={(count) => onDispatch({ type: 'set_enemy_melee_count', count })}
                   onToggleInteractive={() => onDispatch({ type: 'set_overlay_interactive' })}

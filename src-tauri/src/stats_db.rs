@@ -22,6 +22,7 @@ pub struct StatsDb {
     pub hero_spells_top: HashMap<String, HashMap<String, HeroSpellStat>>,
     pub hero_items: HashMap<String, HashMap<String, HeroItemStat>>,
     pub hero_augment_items: HashMap<String, HashMap<String, HeroAugmentItemGroup>>,
+    pub augment_item_fit: HashMap<String, HashMap<String, f64>>,
     pub comp_tracks: CompTracksConfig,
     pub mayhem_champions: OpggMayhemDataset,
     champion_lookup: HashMap<String, String>,
@@ -129,6 +130,150 @@ impl StatsDb {
             champion_lookup.insert("wukong".to_string(), "62".to_string());
         }
 
+        // Precompute cross-hero empirical augment x item affinity index from hero_augment_items
+        #[derive(Default)]
+        struct AugItemAcc {
+            games: f64,
+            wins: f64,
+            ctrl_games: f64,
+            ctrl_wins: f64,
+        }
+        let mut grand_total_item_games: f64 = 0.0;
+        let mut item_total_games: HashMap<String, f64> = HashMap::new();
+        let mut aug_item_agg: HashMap<String, (f64, HashMap<String, AugItemAcc>)> = HashMap::new();
+
+        for aug_map in hero_augment_items.values() {
+            for (aug_id, group) in aug_map {
+                let aug_entry = aug_item_agg
+                    .entry(aug_id.clone())
+                    .or_insert_with(|| (0.0, HashMap::new()));
+                for item_entry in &group.items {
+                    if item_entry.games == 0 {
+                        continue;
+                    }
+                    let g = item_entry.games as f64;
+                    let w = item_entry.wins as f64;
+                    let (cg, cw) = item_entry
+                        .control
+                        .as_ref()
+                        .map(|c| (c.games as f64, c.wins as f64))
+                        .unwrap_or((0.0, 0.0));
+                    grand_total_item_games += g;
+                    *item_total_games.entry(item_entry.item.clone()).or_insert(0.0) += g;
+                    aug_entry.0 += g;
+                    let acc = aug_entry
+                        .1
+                        .entry(item_entry.item.clone())
+                        .or_default();
+                    acc.games += g;
+                    acc.wins += w;
+                    acc.ctrl_games += cg;
+                    acc.ctrl_wins += cw;
+                }
+            }
+        }
+
+        let denom_grand = grand_total_item_games.max(1.0);
+        let global_item_share: HashMap<String, f64> = item_total_games
+            .into_iter()
+            .map(|(item_id, g)| (item_id, g / denom_grand))
+            .collect();
+
+        let mut augment_item_fit: HashMap<String, HashMap<String, f64>> = HashMap::new();
+        for (aug_id, (aug_total_item_games, items_map)) in aug_item_agg {
+            if aug_total_item_games <= 0.0 {
+                continue;
+            }
+            let mut fit_map = HashMap::new();
+            for (item_id, acc) in items_map {
+                if acc.games < 15.0 {
+                    continue;
+                }
+                let global_share = global_item_share
+                    .get(&item_id)
+                    .copied()
+                    .unwrap_or(1e-5)
+                    .max(1e-5);
+                let share_given_aug =
+                    (acc.games + 8.0 * global_share) / (aug_total_item_games + 8.0);
+                let log_ratio = (share_given_aug / global_share).ln().clamp(-1.8, 1.8);
+                let ctrl_lift = if acc.ctrl_games > 0.0 {
+                    (acc.wins / acc.games) - (acc.ctrl_wins / acc.ctrl_games)
+                } else {
+                    0.0
+                };
+                let conf = acc.games / (acc.games + 120.0);
+                let fit = (log_ratio * 0.75 + (ctrl_lift * conf * 18.0)).clamp(-2.0, 2.2);
+                fit_map.insert(item_id, fit);
+            }
+            if !fit_map.is_empty() {
+                augment_item_fit.insert(aug_id, fit_map);
+            }
+        }
+
+        // Enrich all remaining augments using cross-hero empirical co-occurrence between
+        // hero_augments_all (173 heroes x all augments) and hero_items (173 heroes x core items).
+        // For each (aug_id, item_id), heroes who frequently build item_id reveal whether aug_id
+        // performs above/below baseline on that item's archetype!
+        let mut item_hero_weights: HashMap<String, Vec<(String, f64)>> = HashMap::new();
+        for (hero_id, imap) in &hero_items {
+            let hero_total_item_games: f64 = imap.values().map(|s| s.games as f64).sum();
+            if hero_total_item_games < 500.0 {
+                continue;
+            }
+            for (item_id, stat) in imap {
+                if stat.games < 300 {
+                    continue;
+                }
+                let share = (stat.games as f64) / hero_total_item_games;
+                if share >= 0.015 {
+                    item_hero_weights
+                        .entry(item_id.clone())
+                        .or_default()
+                        .push((hero_id.clone(), share));
+                }
+            }
+        }
+
+        for aug_id in augments.keys() {
+            let fit_map = augment_item_fit.entry(aug_id.clone()).or_default();
+            for (item_id, hero_weights) in &item_hero_weights {
+                if fit_map.contains_key(item_id) {
+                    continue;
+                }
+                let mut weighted_lift_sum = 0.0_f64;
+                let mut weight_sum = 0.0_f64;
+                let mut supporting_heroes = 0usize;
+                for (hero_id, share) in hero_weights {
+                    let Some(hero_stat) = heroes_all.get(hero_id) else {
+                        continue;
+                    };
+                    let Some(aug_stat) = hero_augments_all
+                        .get(hero_id)
+                        .and_then(|m| m.get(aug_id))
+                    else {
+                        continue;
+                    };
+                    if aug_stat.games < 150 {
+                        continue;
+                    }
+                    let g = aug_stat.games as f64;
+                    let conf = g / (g + 800.0);
+                    let lift = (aug_stat.win_rate - hero_stat.win_rate) * conf;
+                    weighted_lift_sum += lift * (*share);
+                    weight_sum += *share;
+                    supporting_heroes += 1;
+                }
+                if supporting_heroes >= 3 && weight_sum > 0.0 {
+                    let avg_lift = weighted_lift_sum / weight_sum;
+                    let fit = (avg_lift * 28.0).clamp(-1.8, 1.8);
+                    if fit.abs() >= 0.05 {
+                        fit_map.insert(item_id.clone(), fit);
+                    }
+                }
+            }
+        }
+
         Ok(Self {
             meta,
             heroes_all,
@@ -143,6 +288,7 @@ impl StatsDb {
             hero_spells_top,
             hero_items,
             hero_augment_items,
+            augment_item_fit,
             comp_tracks,
             mayhem_champions,
             champion_lookup,
@@ -168,6 +314,101 @@ impl StatsDb {
             .get(item_id)
             .map(|m| m.icon.clone())
             .unwrap_or_default()
+    }
+
+    pub fn empirical_aug_item_fit(&self, aug_id: &str, item_id: &str) -> f64 {
+        self.augment_item_fit
+            .get(aug_id)
+            .and_then(|m| m.get(item_id))
+            .copied()
+            .unwrap_or(0.0)
+    }
+
+    pub fn track_augment_empirical_fit(
+        &self,
+        hero_id: &str,
+        aug_id: &str,
+        core_item_ids: &[String],
+    ) -> (f64, Option<String>) {
+        if core_item_ids.is_empty() {
+            return (0.0, None);
+        }
+
+        let hero_group = self
+            .hero_augment_items
+            .get(hero_id)
+            .and_then(|m| m.get(aug_id));
+        let hero_base_wr = hero_group
+            .and_then(|g| g.baseline.as_ref())
+            .filter(|b| b.games > 0)
+            .map(|b| b.wins as f64 / b.games as f64)
+            .or_else(|| self.heroes_all.get(hero_id).map(|h| h.win_rate))
+            .unwrap_or(0.5);
+
+        let mut sum_fit = 0.0_f64;
+        let mut count = 0usize;
+        let mut best_fit = f64::NEG_INFINITY;
+        let mut best_item_name: Option<String> = None;
+
+        for item_id in core_item_ids.iter().take(4) {
+            let global_fit = self.empirical_aug_item_fit(aug_id, item_id);
+            let hero_entry = hero_group.and_then(|g| {
+                g.items
+                    .iter()
+                    .find(|e| e.item == *item_id && e.games >= 20)
+            });
+
+            let combined_item_fit = if let Some(entry) = hero_entry {
+                let ctrl_wr = entry
+                    .control
+                    .as_ref()
+                    .filter(|c| c.games > 0)
+                    .map(|c| c.wins as f64 / c.games as f64)
+                    .unwrap_or(hero_base_wr);
+                let g = entry.games as f64;
+                let lift = (entry.wins as f64 / g) - ctrl_wr;
+                let conf = g / (g + 100.0);
+                let hero_fit = (lift * conf * 22.0).clamp(-1.8, 2.2);
+                if global_fit.abs() > 1e-6 {
+                    (0.55 * hero_fit + 0.45 * global_fit).clamp(-2.0, 2.2)
+                } else {
+                    hero_fit
+                }
+            } else {
+                global_fit
+            };
+
+            if combined_item_fit.abs() > 1e-6 || hero_entry.is_some() {
+                sum_fit += combined_item_fit;
+                count += 1;
+            }
+            if combined_item_fit > best_fit {
+                best_fit = combined_item_fit;
+                best_item_name = self
+                    .item_metadata
+                    .get(item_id)
+                    .map(|m| m.name.clone())
+                    .or_else(|| self.item_recipes.get(item_id).map(|r| r.name.clone()))
+                    .or_else(|| hero_entry.map(|e| e.name.clone()));
+            }
+        }
+
+        if count == 0 {
+            return (0.0, None);
+        }
+
+        let avg_fit = sum_fit / (count as f64);
+        let final_fit = if best_fit.is_finite() {
+            (0.60 * avg_fit + 0.40 * best_fit).clamp(-2.0, 2.2)
+        } else {
+            avg_fit.clamp(-2.0, 2.2)
+        };
+        let named = if best_fit > 0.15 {
+            best_item_name
+        } else {
+            None
+        };
+        (final_fit, named)
     }
 
     /// Resolve top summoner spell pair from `hero_spells_top` / `hero_spells_all`

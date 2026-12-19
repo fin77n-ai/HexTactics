@@ -213,6 +213,7 @@ export function OverlayInspector({
               onSelectTrack={(trackId) => onDispatch({ type: 'select_track', trackId })}
               onLockAugment={(augmentId) => onDispatch({ type: 'lock_augment', augmentId })}
               onRemoveAugment={(augmentId) => onDispatch({ type: 'remove_augment', augmentId })}
+              onReplaceLastAugment={(augmentId) => onDispatch({ type: 'replace_last_augment', augmentId })}
               onToggleInteractive={() => onDispatch({ type: 'set_overlay_interactive' })}
             />
           </div>

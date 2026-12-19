@@ -1,12 +1,12 @@
 use crate::domain::{
     AugmentMeta, AugmentRarity, CardTagType, CompTrack, CounterAlert, DamageProfile, EvaluatedCard,
-    GrayscreenBrief, HeartsteelAdvice, MatchState, MayhemHeroProfile, RecipeComponent, StatBand,
-    TacticalPlan,
+    GrayscreenBrief, HeartsteelAdvice, MatchState, MayhemHeroProfile, RecipeComponent,
+    RecommendedTrackDetail, StatBand, TacticalPlan,
 };
 use crate::stats_db::StatsDb;
 use std::collections::HashSet;
 
-pub const REROLL_GUARD_WINDOW_MS: u64 = 25_000;
+pub const REROLL_GUARD_WINDOW_MS: u64 = 45_000;
 const MAX_AUGMENT_STAGE: u8 = 6;
 const BAYESIAN_PRIOR_ALL: f64 = 1500.0;
 const BAYESIAN_PRIOR_TOP: f64 = 250.0;
@@ -20,13 +20,48 @@ pub fn is_melee_champion(hero_id_or_name: &str) -> Option<bool> {
     if trimmed.is_empty() {
         return None;
     }
-    let norm: String = trimmed
-        .to_lowercase()
-        .chars()
-        .filter(|c| !c.is_whitespace() && !matches!(c, '\'' | '.' | '-' | '_' | '·'))
-        .collect();
+    if trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        if let Ok(id) = trimmed.parse::<usize>() {
+            if id < 1024 {
+                static NUMERIC_CACHE: std::sync::OnceLock<[u8; 1024]> = std::sync::OnceLock::new();
+                let table = NUMERIC_CACHE.get_or_init(|| {
+                    let mut arr = [0u8; 1024];
+                    for (i, slot) in arr.iter_mut().enumerate() {
+                        *slot = match is_melee_champion_uncached(&i.to_string()) {
+                            Some(true) => 2,
+                            Some(false) => 1,
+                            None => 0,
+                        };
+                    }
+                    arr
+                });
+                return match table[id] {
+                    2 => Some(true),
+                    1 => Some(false),
+                    _ => None,
+                };
+            }
+        }
+    }
+    is_melee_champion_uncached(trimmed)
+}
 
-    match norm.as_str() {
+fn is_melee_champion_uncached(trimmed: &str) -> Option<bool> {
+    let norm_owned: String;
+    let norm: &str = if trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        trimmed
+    } else {
+        norm_owned = trimmed
+            .to_lowercase()
+            .chars()
+            .filter(|c| !c.is_whitespace() && !matches!(c, '\'' | '.' | '-' | '_' | '·'))
+            .collect();
+        norm_owned
+            .strip_prefix("gamecharacterdisplayname")
+            .unwrap_or(&norm_owned)
+    };
+
+    match norm {
         // --- MELEE CHAMPIONS ---
         "2" | "奥拉夫" | "狂战士" | "olaf"
         | "3" | "加里奥" | "正义巨像" | "galio"
@@ -415,7 +450,11 @@ pub fn process_card_offer_with_flag(
     };
 
     next.stage = next_stage;
+    next.last_offered_augments = offered_ids.clone();
     next.offered_augments = offered_ids;
+    if !is_reroll || !prev.stage_manually_locked {
+        next.stage_manually_locked = false;
+    }
     next.last_offer_ms = Some(now_ms);
     next.reroll_count_in_stage = if is_reroll {
         prev.reroll_count_in_stage + 1
@@ -428,16 +467,45 @@ pub fn process_card_offer_with_flag(
 
 pub fn lock_augment(prev: &MatchState, augment_id: &str) -> MatchState {
     let mut next = prev.clone();
+    if let Some(old_prov) = next.provisional_auto_lock_id.take() {
+        if old_prov != augment_id {
+            next.owned_augments.retain(|x| x != &old_prov);
+        }
+    } else if prev.stage_manually_locked
+        && !prev.offered_augments.is_empty()
+        && next.owned_augments.len() >= prev.stage.max(1) as usize
+    {
+        if let Some(last) = next.owned_augments.last() {
+            if last != augment_id {
+                next.owned_augments.pop();
+            }
+        }
+    }
     if next.owned_augments.len() < 6 && !next.owned_augments.iter().any(|x| x == augment_id) {
         next.owned_augments.push(augment_id.to_string());
     }
     next.offered_augments.clear();
     next.provisional_auto_lock_id = None;
+    next.stage_manually_locked = true;
     next
 }
 
 pub fn auto_lock_augment(prev: &MatchState, augment_id: &str) -> MatchState {
     let mut next = prev.clone();
+    if prev.stage_manually_locked {
+        next.offered_augments.clear();
+        return next;
+    }
+    if !prev.last_offered_augments.is_empty()
+        && !prev.last_offered_augments.iter().any(|x| x == augment_id)
+    {
+        next.offered_augments.clear();
+        return next;
+    }
+    if prev.provisional_auto_lock_id.is_none() && prev.owned_augments.len() >= prev.stage as usize {
+        next.offered_augments.clear();
+        return next;
+    }
     if let Some(ref old_prov) = prev.provisional_auto_lock_id {
         if old_prov != augment_id {
             next.owned_augments.retain(|x| x != old_prov);
@@ -510,6 +578,17 @@ fn is_pure_ap_item(item_id: &str) -> bool {
 
 fn is_pure_ad_crit_item(item_id: &str) -> bool {
     matches!(item_id, "3031" | "3036" | "6676")
+}
+
+fn is_pure_tank_item(item_id: &str) -> bool {
+    matches!(
+        item_id,
+        "3084" | "2502" | "3083" | "3065" | "3068" | "6664" | "6665" | "3742" | "8020"
+    )
+}
+
+fn is_pure_enchanter_item(item_id: &str) -> bool {
+    matches!(item_id, "6617" | "3107" | "6621" | "3504" | "6616")
 }
 
 fn is_item_compatible_with_profile(
@@ -929,29 +1008,68 @@ impl TacticsEngine {
             })
             .unwrap_or_default();
 
+        // Heartsteel ("3084") & Steel Your Heart ("1152") Enemy-Melee Feasibility Advisor
+        let (effective_enemy_melee_count, hs_source) =
+            if let Some(override_cnt) = state.board.enemy_melee_override {
+                (Some(override_cnt.min(5)), "manual")
+            } else if !state.board.enemies.is_empty() {
+                let cnt = state
+                    .board
+                    .enemies
+                    .iter()
+                    .filter(|e| {
+                        is_melee_champion(&e.champion_name)
+                            .or_else(|| {
+                                db.resolve_hero_id(&e.champion_name)
+                                    .and_then(|hid| is_melee_champion(&hid))
+                            })
+                            == Some(true)
+                    })
+                    .count()
+                    .min(5) as u8;
+                (Some(cnt), "live2999")
+            } else {
+                (None, "none")
+            };
+
         // 1. Rank Top-3 compatible CompTracks for this hero & resolve active track
         let tracks = &db.comp_tracks.tracks;
         let hero_items_map = db.hero_items.get(&state.hero_id);
+        let hero_is_melee = is_melee_champion(&state.hero_id).or_else(|| {
+            db.heroes_all
+                .get(&state.hero_id)
+                .and_then(|h| is_melee_champion(&h.name).or_else(|| is_melee_champion(&h.title)))
+        });
+        let owns_draw_your_sword = state.owned_augments.iter().any(|id| id == "1134");
+        let owns_goliath_or_syh = state
+            .owned_augments
+            .iter()
+            .any(|id| id == "1041" || id == "1152");
+        let is_ranged_without_hs_pivot =
+            hero_is_melee == Some(false) && !owns_draw_your_sword && !owns_goliath_or_syh;
         let min_affinity_games = match state.band {
             StatBand::Top => 100,
             StatBand::All => 300,
         };
+        let has_live_track_signals = !state.owned_augments.is_empty()
+            || !state.board.owned_item_ids.is_empty()
+            || effective_enemy_melee_count.is_some();
         let mut scored_tracks: Vec<(&CompTrack, f64)> = tracks
             .iter()
             .map(|t| {
-                let mut affinity = 0.0f64;
+                let mut static_affinity = 0.0f64;
                 if let Some(amap) = hero_aug_map {
                     for pid in &t.pivot_augment_ids {
                         if let Some(s) = amap.get(pid) {
                             if s.games >= min_affinity_games {
-                                affinity += 2.0 + (s.win_rate - hero_base_wr) * 80.0;
+                                static_affinity += 2.0 + (s.win_rate - hero_base_wr) * 80.0;
                             }
                         }
                     }
                     for sid in &t.synergy_augment_ids {
                         if let Some(s) = amap.get(sid) {
                             if s.games >= min_affinity_games {
-                                affinity += 0.6 + (s.win_rate - hero_base_wr).max(0.0) * 40.0;
+                                static_affinity += 0.6 + (s.win_rate - hero_base_wr).max(0.0) * 40.0;
                             }
                         }
                     }
@@ -960,29 +1078,212 @@ impl TacticsEngine {
                     for item_id in &t.core_item_ids {
                         if let Some(is) = imap.get(item_id) {
                             if is.games >= 300 {
-                                affinity += 1.4;
+                                static_affinity += 1.4;
                             }
                         }
                     }
                 }
-                (t, affinity)
+
+                // Map static hero affinity smoothly into 58.0 ..= 84.0
+                let normalized_static = if static_affinity >= 0.0 {
+                    static_affinity / (static_affinity + 8.0)
+                } else {
+                    static_affinity / (static_affinity.abs() + 8.0)
+                };
+                let mut raw_affinity = (58.0 + normalized_static * 26.0).clamp(58.0, 84.0);
+
+                if !has_live_track_signals {
+                    match t.id.as_str() {
+                        "draw_your_sword_melee" => {
+                            raw_affinity = (raw_affinity - 28.0).min(56.0);
+                        }
+                        "back_to_basics_spammer"
+                        | "circle_of_death_healer"
+                        | "wooglets_witchcap_rush"
+                        | "snowball_engage_express" => {
+                            raw_affinity = (raw_affinity - 18.0).min(64.0);
+                        }
+                        "goliath_heartsteel_juggernaut"
+                        | "sunfire_immolate_burn_tank"
+                        | "warmogs_immortal_tank"
+                        | "apex_inventor_item_cd"
+                            if is_ranged_without_hs_pivot =>
+                        {
+                            raw_affinity -= 16.0;
+                        }
+                        _ => {}
+                    }
+                    let affinity_score = ((raw_affinity.clamp(35.0, 99.0)) * 10.0).round() / 10.0;
+                    return (t, affinity_score);
+                }
+
+                let owns_pivot = t
+                    .pivot_augment_ids
+                    .iter()
+                    .any(|pid| state.owned_augments.contains(pid));
+
+                // Live owned augments adjustments
+                for owned_aug in &state.owned_augments {
+                    if t.anti_trap_augment_ids.contains(owned_aug) {
+                        raw_affinity -= 45.0;
+                    } else if t.pivot_augment_ids.contains(owned_aug) {
+                        raw_affinity += 18.0;
+                    } else if t.synergy_augment_ids.contains(owned_aug) {
+                        raw_affinity += 9.0;
+                    } else {
+                        let (fit, _) = db.track_augment_empirical_fit(
+                            &state.hero_id,
+                            owned_aug,
+                            &t.core_item_ids,
+                        );
+                        if fit.abs() > 1e-4 {
+                            raw_affinity += fit * 6.5;
+                        }
+                    }
+                }
+
+                // Live owned items adjustments
+                for owned_item in &state.board.owned_item_ids {
+                    if t.anti_trap_item_ids.contains(owned_item) {
+                        raw_affinity -= 25.0;
+                    } else if t.core_item_ids.contains(owned_item) {
+                        raw_affinity += 11.0;
+                    }
+                }
+
+                // Enemy melee count adjustment for Heartsteel / Steel Your Heart tracks
+                if let Some(melee_cnt) = effective_enemy_melee_count {
+                    let is_heartsteel_track = t.pivot_augment_ids.iter().any(|id| id == "1152")
+                        || t.synergy_augment_ids.iter().any(|id| id == "1152")
+                        || t.core_item_ids.iter().any(|id| id == "3084");
+                    if is_heartsteel_track {
+                        if melee_cnt >= 3 {
+                            raw_affinity += 10.0;
+                        } else if melee_cnt <= 1 {
+                            raw_affinity -= 16.0;
+                        }
+                    }
+                }
+
+                // Hard-Prerequisite / Melee-Transform Gate: never let unowned transformative
+                // tracks (especially Draw Your Sword on ranged carries) hijack recommendations.
+                if !owns_pivot {
+                    match t.id.as_str() {
+                        "draw_your_sword_melee" => {
+                            raw_affinity = (raw_affinity - 28.0).min(56.0);
+                        }
+                        "back_to_basics_spammer"
+                        | "circle_of_death_healer"
+                        | "wooglets_witchcap_rush"
+                        | "snowball_engage_express" => {
+                            raw_affinity = (raw_affinity - 18.0).min(64.0);
+                        }
+                        _ => {}
+                    }
+                }
+                if is_ranged_without_hs_pivot
+                    && (matches!(
+                        t.id.as_str(),
+                        "goliath_heartsteel_juggernaut"
+                            | "sunfire_immolate_burn_tank"
+                            | "warmogs_immortal_tank"
+                    ) || (t.id == "apex_inventor_item_cd" && !owns_pivot))
+                {
+                    raw_affinity -= 16.0;
+                }
+
+                let affinity_score = ((raw_affinity.clamp(35.0, 99.0)) * 10.0).round() / 10.0;
+                (t, affinity_score)
             })
             .collect();
         scored_tracks.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-        let recommended_tracks: Vec<CompTrack> = scored_tracks
+        let recommended_track_details: Vec<RecommendedTrackDetail> = scored_tracks
             .iter()
-            .take(3)
-            .map(|(t, _)| (*t).clone())
+            .take(6)
+            .map(|(t, score)| {
+                let mut reasons: Vec<String> = Vec::new();
+                if has_live_track_signals {
+                    for owned_aug in &state.owned_augments {
+                        let aug_name = db
+                            .augments
+                            .get(owned_aug)
+                            .map(|m| m.name.as_str())
+                            .unwrap_or(owned_aug.as_str());
+                        if t.anti_trap_augment_ids.contains(owned_aug) {
+                            reasons.push(format!("与已拿「{aug_name}」冲突"));
+                        } else if t.pivot_augment_ids.contains(owned_aug) {
+                            reasons.push(format!("已拿核心「{aug_name}」"));
+                        } else if t.synergy_augment_ids.contains(owned_aug) {
+                            reasons.push(format!("已拿联动「{aug_name}」"));
+                        } else {
+                            let (fit, best_item) = db.track_augment_empirical_fit(
+                                &state.hero_id,
+                                owned_aug,
+                                &t.core_item_ids,
+                            );
+                            if fit >= 0.35 {
+                                if let Some(item_name) = best_item {
+                                    reasons.push(format!("已拿「{aug_name}」契合「{item_name}」"));
+                                } else {
+                                    reasons.push(format!("已拿「{aug_name}」契合该体系"));
+                                }
+                            }
+                        }
+                    }
+                    for owned_item in &state.board.owned_item_ids {
+                        let item_name = db
+                            .item_metadata
+                            .get(owned_item)
+                            .map(|m| m.name.as_str())
+                            .or_else(|| db.item_recipes.get(owned_item).map(|r| r.name.as_str()))
+                            .unwrap_or(owned_item.as_str());
+                        if t.anti_trap_item_ids.contains(owned_item) {
+                            reasons.push(format!("已出冲突装「{item_name}」"));
+                        } else if t.core_item_ids.contains(owned_item) {
+                            reasons.push(format!("已出「{item_name}」"));
+                        }
+                    }
+                    if let Some(melee_cnt) = effective_enemy_melee_count {
+                        let is_heartsteel_track = t.pivot_augment_ids.iter().any(|id| id == "1152")
+                            || t.synergy_augment_ids.iter().any(|id| id == "1152")
+                            || t.core_item_ids.iter().any(|id| id == "3084");
+                        if is_heartsteel_track {
+                            if melee_cnt >= 3 {
+                                reasons.push(format!("敌方 {melee_cnt} 近战易叠钢"));
+                            } else if melee_cnt <= 1 {
+                                reasons.push("敌方长手多难叠钢".to_string());
+                            }
+                        }
+                    }
+                }
+                let live_reason = match reasons.len() {
+                    0 => "基于英雄胜率与出装大数据适配".to_string(),
+                    1 => reasons.into_iter().next().unwrap_or_default(),
+                    _ => format!("{} · {}", reasons[0], reasons[1]),
+                };
+                RecommendedTrackDetail {
+                    track: (*t).clone(),
+                    affinity_score: *score,
+                    live_reason,
+                }
+            })
+            .collect();
+        let recommended_tracks: Vec<CompTrack> = recommended_track_details
+            .iter()
+            .map(|d| d.track.clone())
             .collect();
 
         let selected_track = state
             .selected_track_id
             .as_deref()
             .and_then(|sid| tracks.iter().find(|t| t.id == sid).cloned());
-        let auto_locked = if selected_track.is_some() {
+        let is_opening_blank = state.owned_augments.is_empty()
+            && state.board.owned_item_ids.is_empty()
+            && state.board.enemy_melee_override.is_none();
+        let auto_locked = if selected_track.is_some() || is_opening_blank {
             None
         } else {
-            scored_tracks
+            let pivot_locked = scored_tracks
                 .iter()
                 .filter_map(|(t, affinity)| {
                     let pivot_matches = t
@@ -1003,7 +1304,43 @@ impl TacticsEngine {
                     Some((*t, score))
                 })
                 .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
-                .map(|(t, _)| t.clone())
+                .map(|(t, _)| t.clone());
+
+            pivot_locked.or_else(|| {
+                recommended_track_details
+                    .first()
+                    .filter(|d| {
+                        let is_hard_transform = matches!(
+                            d.track.id.as_str(),
+                            "draw_your_sword_melee"
+                                | "back_to_basics_spammer"
+                                | "circle_of_death_healer"
+                                | "wooglets_witchcap_rush"
+                                | "snowball_engage_express"
+                                | "apex_inventor_item_cd"
+                                | "ethereal_on_hit"
+                                | "jeweled_gauntlet_spellcrit"
+                        );
+                        if is_hard_transform {
+                            return false;
+                        }
+                        let synergy_hits = d
+                            .track
+                            .synergy_augment_ids
+                            .iter()
+                            .filter(|sid| state.owned_augments.contains(sid))
+                            .count();
+                        let core_item_hits = d
+                            .track
+                            .core_item_ids
+                            .iter()
+                            .filter(|iid| state.board.owned_item_ids.contains(iid))
+                            .count();
+                        (synergy_hits + core_item_hits >= 2)
+                            || (core_item_hits >= 1 && d.affinity_score >= 82.0)
+                    })
+                    .map(|d| d.track.clone())
+            })
         };
         let locked_track = selected_track.or(auto_locked);
 
@@ -1024,6 +1361,7 @@ impl TacticsEngine {
         let hero_default_items: Vec<String> = top_ordered_build
             .map(|b| b.items.iter().take(3).cloned().collect())
             .unwrap_or_default();
+        let hero_defaults_heartsteel = hero_default_items.iter().any(|id| id == "3084");
         let hero_base_profile = infer_damage_profile(&hero_default_items, db);
 
         // Multi-augment pairwise item lift aggregation from hero_augment_items.json
@@ -1092,6 +1430,43 @@ impl TacticsEngine {
             .map(|(id, _, _)| id)
             .collect();
 
+        let owns_tank_enabling_aug = state.owned_augments.iter().any(|id| {
+            matches!(
+                id.as_str(),
+                "1134" | "1041" | "1152" | "1063" | "1319" | "1329" | "1392"
+            )
+        });
+        let owns_enchanter_enabling_aug = state
+            .owned_augments
+            .iter()
+            .any(|id| matches!(id.as_str(), "1015" | "1118" | "1037"));
+        let is_squishy_unforced = matches!(hero_base_profile, DamageProfile::Ad | DamageProfile::Ap)
+            && state.selected_track_id.is_none();
+        let is_track_item_allowed_for_carry = |item_id: &str| -> bool {
+            if !is_squishy_unforced {
+                return true;
+            }
+            if is_pure_tank_item(item_id) {
+                let hero_builds_it = db
+                    .hero_items
+                    .get(&state.hero_id)
+                    .and_then(|m| m.get(item_id))
+                    .map(|s| s.games >= 250)
+                    .unwrap_or(false);
+                return hero_builds_it || owns_tank_enabling_aug;
+            }
+            if is_pure_enchanter_item(item_id) {
+                let hero_builds_it = db
+                    .hero_items
+                    .get(&state.hero_id)
+                    .and_then(|m| m.get(item_id))
+                    .map(|s| s.games >= 150)
+                    .unwrap_or(false);
+                return hero_builds_it || owns_enchanter_enabling_aug;
+            }
+            true
+        };
+
         let (mut core_item_ids, core_build_source, core_build_win_rate, core_build_pick_rate) =
             if let Some(ref track) = locked_track {
                 let mut blended = Vec::new();
@@ -1103,13 +1478,14 @@ impl TacticsEngine {
                     if blocked_item_set.contains(item_id) || seen.contains(item_id) {
                         continue;
                     }
-                    if hero_default_items.is_empty()
+                    if (hero_default_items.is_empty()
                         || is_item_compatible_with_profile(
                             item_id,
                             hero_base_profile,
                             &state.hero_id,
                             db,
-                        )
+                        ))
+                        && is_track_item_allowed_for_carry(item_id)
                     {
                         seen.insert(item_id.clone());
                         blended.push(item_id.clone());
@@ -1145,12 +1521,45 @@ impl TacticsEngine {
                 (blended, src.to_string(), None, None)
             } else {
                 (
-                    hero_default_items,
+                    hero_default_items.clone(),
                     "hero_core".to_string(),
                     top_ordered_build.map(|b| b.win),
                     top_ordered_build.map(|b| b.pick),
                 )
             };
+
+        // Heartsteel ("3084") safety net for ranged heroes without melee-transform / Goliath / Steel Your Heart
+        if hero_is_melee == Some(false)
+            && !owns_draw_your_sword
+            && !owns_goliath_or_syh
+            && state.selected_track_id.is_none()
+            && core_item_ids.iter().any(|id| id == "3084")
+        {
+            let hs_genuinely_meta = db
+                .hero_items
+                .get(&state.hero_id)
+                .and_then(|m| m.get("3084"))
+                .map(|s| s.games >= 500 && s.win_rate > hero_base_wr)
+                .unwrap_or(false);
+            if !hs_genuinely_meta {
+                core_item_ids.retain(|id| id != "3084");
+            }
+        }
+
+        // Backfill to 3 core items from compatible hero_default_items if filtering removed any item
+        if core_item_ids.len() < 3 {
+            for item_id in &hero_default_items {
+                if core_item_ids.len() >= 3 {
+                    break;
+                }
+                if !blocked_item_set.contains(item_id)
+                    && !core_item_ids.iter().any(|existing| existing == item_id)
+                    && is_item_compatible_with_profile(item_id, hero_base_profile, &state.hero_id, db)
+                {
+                    core_item_ids.push(item_id.clone());
+                }
+            }
+        }
 
         // Flex items: deduplicated synergy boosts + hero_item_recommendations.json, excluding core_item_ids
         let mut flex_item_ids = Vec::new();
@@ -1194,22 +1603,6 @@ impl TacticsEngine {
         let damage_profile = infer_damage_profile(&core_item_ids, db);
 
         // Heartsteel ("3084") & Steel Your Heart ("1152") Enemy-Melee Feasibility Advisor
-        let (effective_enemy_melee_count, hs_source) =
-            if let Some(override_cnt) = state.board.enemy_melee_override {
-                (Some(override_cnt.min(5)), "manual")
-            } else if !state.board.enemies.is_empty() {
-                let cnt = state
-                    .board
-                    .enemies
-                    .iter()
-                    .filter(|e| is_melee_champion(&e.champion_name) == Some(true))
-                    .count()
-                    .min(5) as u8;
-                (Some(cnt), "live2999")
-            } else {
-                (None, "none")
-            };
-
         let heartsteel_advice = match effective_enemy_melee_count {
             None => HeartsteelAdvice {
                 verdict: "unknown".to_string(),
@@ -1435,7 +1828,18 @@ impl TacticsEngine {
                         matched_track_name = Some(lt.name.clone());
                     }
                 } else if let Some(pt) = pivot_track {
-                    if locked_track.as_ref().map(|lt| lt.id == pt.id).unwrap_or(true) {
+                    let is_hard_locked_elsewhere = locked_track
+                        .as_ref()
+                        .map(|lt| {
+                            lt.id != pt.id
+                                && (state.selected_track_id.is_some()
+                                    || lt
+                                        .pivot_augment_ids
+                                        .iter()
+                                        .any(|pid| state.owned_augments.contains(pid)))
+                        })
+                        .unwrap_or(false);
+                    if !is_hard_locked_elsewhere {
                         let base_bonus = if state.stage <= 2 { 5.0 } else { 2.5 };
                         let mut pivot_bonus = scale_track_bonus(base_bonus);
                         if locked_track.is_none()
@@ -1463,6 +1867,54 @@ impl TacticsEngine {
                             wr * 100.0,
                             raw_delta * 100.0
                         );
+                    }
+                }
+
+                // Empirical Track -> Augment real-time scoring for any candidate card when a track is locked
+                if let Some(ref lt) = locked_track {
+                    if conflict_track.is_none()
+                        && !is_pivot_for_selected
+                        && !is_synergy_for_locked
+                        && !is_quest_augment
+                        && tag_type != CardTagType::Trap
+                    {
+                        let (emp_fit, best_item_name) =
+                            db.track_augment_empirical_fit(&state.hero_id, aug_id, &lt.core_item_ids);
+                        let weight = if state.selected_track_id.is_some() {
+                            2.4
+                        } else {
+                            1.4
+                        };
+                        let raw_delta_score = (emp_fit * weight).clamp(-3.6, 4.2);
+                        let delta_score = if state.selected_track_id.is_some() {
+                            raw_delta_score
+                        } else {
+                            raw_delta_score.max(0.0)
+                        };
+                        if delta_score.abs() >= 0.25 {
+                            score += delta_score;
+                            if delta_score >= 0.65 {
+                                if tag_type == CardTagType::Neutral {
+                                    tag_type = CardTagType::Synergy;
+                                    badge = "🎯 契合所选流派".to_string();
+                                }
+                                if let Some(ref item_name) = best_item_name {
+                                    reason.push_str(&format!(
+                                        " · 契合「{}」核心「{}」",
+                                        lt.name, item_name
+                                    ));
+                                } else {
+                                    reason.push_str(&format!(" · 契合「{}」体系", lt.name));
+                                }
+                                matched_track_id = Some(lt.id.clone());
+                                matched_track_name = Some(lt.name.clone());
+                            } else if delta_score <= -0.65 {
+                                reason.push_str(&format!(
+                                    " · 偏离「{}」出装方向 ({:.1})",
+                                    lt.name, delta_score
+                                ));
+                            }
+                        }
                     }
                 }
 
@@ -1860,7 +2312,11 @@ impl TacticsEngine {
         }
 
         // 6e. Avoid Heartsteel vs Kite/Poke Comp (`avoid-heartsteel-kite`)
-        if swapped_heartsteel_to_warmog {
+        let should_warn_avoid_heartsteel = swapped_heartsteel_to_warmog
+            || (effective_enemy_melee_count.map(|m| m <= 1).unwrap_or(false)
+                && hero_defaults_heartsteel
+                && !state.board.owned_item_ids.iter().any(|id| id == "3084"));
+        if should_warn_avoid_heartsteel {
             if let Some(melee_cnt) = effective_enemy_melee_count {
                 counter_alerts.push(CounterAlert {
                     id: "avoid-heartsteel-kite".to_string(),
@@ -1924,6 +2380,7 @@ impl TacticsEngine {
             locked_track,
             candidate_tracks,
             recommended_tracks,
+            recommended_track_details,
             evaluated_cards,
             best_card_id: best_card.map(|c| c.augment_id.clone()),
             should_reroll,
@@ -2162,12 +2619,12 @@ mod tests {
         assert!(s3.owned_augments.is_empty());
         assert_eq!(s3.stage, 1);
 
-        // Real pick 3086 survives when Stage 2 arrives 40s later
+        // Real pick 3086 survives when Stage 2 arrives 47.5s later (past 45s reroll window)
         let s4 = auto_lock_augment(&s3, "3086");
         let s5 = process_card_offer(
             &s4,
             vec!["1129".to_string(), "1068".to_string(), "1388".to_string()],
-            45_000,
+            50_000,
         );
         assert_eq!(s5.owned_augments, vec!["3086"]);
         assert_eq!(s5.stage, 2);
@@ -2661,5 +3118,113 @@ mod tests {
             .expect("1152 card");
         assert!(four_1152.score > base_1152.score + 4.0);
         assert!(four_1152.reason.starts_with("🔥 多近战爽叠 · "));
+    }
+
+    #[test]
+    fn corki_never_auto_locks_draw_your_sword_or_heartsteel_without_owning_1134() {
+        let db = load_db();
+        let firefox_id = db
+            .augments
+            .iter()
+            .find(|(_, a)| a.name == "火狐")
+            .map(|(id, _)| id.clone())
+            .unwrap_or_else(|| "1416".to_string());
+
+        let state = MatchState {
+            hero_id: "42".to_string(),
+            band: StatBand::All,
+            stage: 2,
+            owned_augments: vec![firefox_id.clone()],
+            selected_track_id: None,
+            ..MatchState::default()
+        };
+        let plan = TacticsEngine::evaluate(&state, &db);
+        assert_ne!(
+            plan.locked_track.as_ref().map(|t| t.id.as_str()),
+            Some("draw_your_sword_melee"),
+            "Corki must NEVER auto-lock draw_your_sword_melee without owning 1134"
+        );
+        assert!(
+            !plan.core_item_ids.iter().any(|id| id == "3084"),
+            "Corki must NOT be recommended Heartsteel (3084) without owning 1134"
+        );
+
+        let mut state_with_1134 = state;
+        state_with_1134.owned_augments.push("1134".to_string());
+        let plan_with_1134 = TacticsEngine::evaluate(&state_with_1134, &db);
+        assert_eq!(
+            plan_with_1134.locked_track.as_ref().map(|t| t.id.as_str()),
+            Some("draw_your_sword_melee"),
+            "Once Corki acquires 1134 (亮出你的剑), draw_your_sword_melee must auto-lock"
+        );
+    }
+
+    #[test]
+    fn is_melee_champion_handles_raw_champion_name_prefix() {
+        assert_eq!(
+            is_melee_champion("game_character_displayname_Corki"),
+            Some(false)
+        );
+        assert_eq!(
+            is_melee_champion("game_character_displayname_Darius"),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn lock_augment_evicts_provisional_auto_lock_without_dual_lock() {
+        let db = load_db();
+        let firefox_id = db
+            .augments
+            .iter()
+            .find(|(_, a)| a.name == "火狐")
+            .map(|(id, _)| id.clone())
+            .expect("火狐 augment exists in stats db");
+        assert_ne!(firefox_id, "1416");
+
+        let s0 = MatchState::default();
+        let s1 = process_card_offer(
+            &s0,
+            vec!["1416".to_string(), firefox_id.clone(), "1029".to_string()],
+            1_000,
+        );
+        let s2 = auto_lock_augment(&s1, "1416");
+        assert_eq!(s2.owned_augments, vec!["1416"]);
+        assert_eq!(s2.provisional_auto_lock_id.as_deref(), Some("1416"));
+
+        let s3 = lock_augment(&s2, &firefox_id);
+        assert_eq!(
+            s3.owned_augments,
+            vec![firefox_id],
+            "Manual lock_augment must evict provisional 1416 instead of dual-locking"
+        );
+        assert!(s3.provisional_auto_lock_id.is_none());
+        assert!(s3.stage_manually_locked);
+    }
+
+    #[test]
+    fn squishy_carries_with_apex_inventor_do_not_leak_pure_tank_items() {
+        let db = load_db();
+        for (hero_id, hero_label) in [("99", "Lux"), ("42", "Corki")] {
+            let state = MatchState {
+                hero_id: hero_id.to_string(),
+                band: StatBand::All,
+                stage: 2,
+                owned_augments: vec!["1002".to_string()], // 尖端发明家
+                selected_track_id: None,
+                ..MatchState::default()
+            };
+            let plan = TacticsEngine::evaluate(&state, &db);
+            assert_eq!(
+                plan.core_item_ids.len(),
+                3,
+                "{hero_label} owning 1002 should still receive 3 compatible core items"
+            );
+            assert!(
+                !plan.core_item_ids.iter().any(|id| id == "3084" || id == "2502"),
+                "{hero_label} owning 1002 must NOT leak Heartsteel (3084) or Unending Despair (2502), got {:?}",
+                plan.core_item_ids
+            );
+        }
     }
 }

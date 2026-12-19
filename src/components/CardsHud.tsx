@@ -1,5 +1,6 @@
 import { Check, Lock, MousePointerClick, RefreshCw, ScanSearch, Sparkles, X } from 'lucide-react';
 import type { CardTag, ScoredCardView, TacticalPlanView } from '../types/session';
+import { formatRatePct, formatSignedRatePct } from '../utils/format';
 import { rarityTopBorder } from './GameIcons';
 
 interface CardsHudProps {
@@ -110,7 +111,7 @@ export function CardsHud({
             </button>
           )}
 
-          {onToggleInteractive && (
+          {!compactOverlay && onToggleInteractive && (
             <button
               type="button"
               onClick={onToggleInteractive}
@@ -152,7 +153,6 @@ export function CardsHud({
       <div className={`grid ${compactOverlay ? 'gap-2' : 'gap-3'} ${gridCols}`}>
         {cards.map((card: ScoredCardView) => {
           const isBest = card.score === bestScore && card.tag !== 'trap';
-          const deltaPrefix = card.deltaWinRate >= 0 ? '+' : '';
           return (
             <button
               key={`${card.slotIndex}-${card.augmentId}`}
@@ -194,11 +194,10 @@ export function CardsHud({
                       card.deltaWinRate >= 0 ? 'text-emerald-300' : 'text-rose-300'
                     }`}
                   >
-                    {deltaPrefix}
-                    {card.deltaWinRate.toFixed(1)}%
+                    {formatSignedRatePct(card.deltaWinRate)}
                   </span>
                   <span className="font-mono tabular-nums text-slate-300">
-                    胜率 {card.winRate.toFixed(1)}%
+                    胜率 {formatRatePct(card.winRate)}
                   </span>
                   <span className="font-mono tabular-nums text-slate-400">
                     {card.games >= 1000 ? `${(card.games / 1000).toFixed(1)}k局` : `${card.games}局`}

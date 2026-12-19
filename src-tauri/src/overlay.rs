@@ -1,5 +1,6 @@
 use crate::roi::{
-    compute_cards_hud_physical_bounds, compute_tactics_window_physical_bounds, PixelRect, RoiConfig,
+    compute_cards_hud_physical_bounds, compute_tactics_window_physical_bounds_with_offset,
+    PixelRect, RoiConfig,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, WebviewWindow};
@@ -35,11 +36,13 @@ pub struct OverlayLayoutCache {
     hud_visible: bool,
     drawer_visible: bool,
     interaction_mode: OverlayInteractionMode,
+    tick_counter: u32,
 }
 
-/// Apply default click-through, non-activating, zero-shadow, capture-excluded Win32 styles:
-/// - `WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT`
-///   (default mouse click-through so gameplay clicks never get intercepted; toggled on demand via `Ctrl+Alt+C`).
+/// Apply default click-first interactive, non-activating, zero-shadow, capture-excluded Win32 styles:
+/// - Sets `WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW` and clears
+///   `WS_EX_TRANSPARENT` by default (Click-First interactive mode with `WS_EX_NOACTIVATE` so clicks
+///   never steal focus from League; click-through is toggled on demand via `Ctrl+Alt+C`).
 /// - Strips `WS_CAPTION | WS_THICKFRAME | WS_BORDER` and disables Windows 11 DWM non-client
 ///   rendering, rounded corners, and border color to eliminate any faint shadow box.
 /// - Calls `SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)` (`0x00000011`).
@@ -177,11 +180,24 @@ pub fn set_overlay_interactive(win: &WebviewWindow, interactive: bool) -> Result
 #[cfg(windows)]
 fn show_window_no_activate(win: &WebviewWindow) {
     use windows::Win32::Foundation::HWND;
-    use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_SHOWNOACTIVATE};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetWindowPos, ShowWindow, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        SWP_SHOWWINDOW, SW_SHOWNOACTIVATE,
+    };
 
     if let Ok(raw_hwnd) = win.hwnd() {
+        let hwnd = HWND(raw_hwnd.0);
         unsafe {
-            let _ = ShowWindow(HWND(raw_hwnd.0), SW_SHOWNOACTIVATE);
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            let _ = SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
         }
     }
 }
@@ -190,6 +206,31 @@ fn show_window_no_activate(win: &WebviewWindow) {
 fn show_window_no_activate(win: &WebviewWindow) {
     let _ = win.show();
 }
+
+#[cfg(windows)]
+fn reassert_topmost_no_activate(win: &WebviewWindow) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    };
+
+    if let Ok(raw_hwnd) = win.hwnd() {
+        unsafe {
+            let _ = SetWindowPos(
+                HWND(raw_hwnd.0),
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn reassert_topmost_no_activate(_win: &WebviewWindow) {}
 
 #[cfg(windows)]
 fn hide_window_quiet(win: &WebviewWindow) {
@@ -304,6 +345,8 @@ pub struct OverlayPresenterParams {
     pub has_reroll_banner: bool,
     pub user_show_hud: bool,
     pub user_show_drawer: bool,
+    pub drawer_offset_x: i32,
+    pub drawer_offset_y: i32,
     pub fixture_replay_mode: bool,
     pub interaction_mode: OverlayInteractionMode,
 }
@@ -321,9 +364,15 @@ pub fn sync_overlay_windows_v2(
         has_reroll_banner,
         user_show_hud,
         user_show_drawer,
+        drawer_offset_x,
+        drawer_offset_y,
         fixture_replay_mode,
         interaction_mode,
     } = params;
+
+    cache.tick_counter = cache.tick_counter.wrapping_add(1);
+    let should_reassert_topmost = cache.tick_counter % 6 == 0;
+    let interactive = interaction_mode == OverlayInteractionMode::Interactive;
 
     let (fg_state, target_bounds) = inspect_foreground_state(own_hwnds);
 
@@ -335,7 +384,6 @@ pub fn sync_overlay_windows_v2(
 
     let mode_changed = cache.interaction_mode != interaction_mode;
     if mode_changed {
-        let interactive = interaction_mode == OverlayInteractionMode::Interactive;
         for label in ["cards-hud", "tactics-drawer"] {
             if let Some(w) = app.get_webview_window(label) {
                 let _ = set_overlay_interactive(&w, interactive);
@@ -372,8 +420,14 @@ pub fn sync_overlay_windows_v2(
                 }
             }
             if !cache.hud_visible {
+                let _ = set_overlay_interactive(&hud_win, interactive);
                 show_window_no_activate(&hud_win);
                 cache.hud_visible = true;
+            } else if should_reassert_topmost {
+                if interactive {
+                    let _ = set_overlay_interactive(&hud_win, true);
+                }
+                reassert_topmost_no_activate(&hud_win);
             }
         } else if cache.hud_visible {
             hide_window_quiet(&hud_win);
@@ -392,7 +446,7 @@ pub fn sync_overlay_windows_v2(
                 width: 1920,
                 height: 1080,
             });
-            let rect = compute_tactics_window_physical_bounds(
+            let rect = compute_tactics_window_physical_bounds_with_offset(
                 roi,
                 bounds.left,
                 bounds.top,
@@ -400,6 +454,8 @@ pub fn sync_overlay_windows_v2(
                 bounds.height,
                 sf,
                 user_show_drawer,
+                drawer_offset_x,
+                drawer_offset_y,
             );
             if cache.last_drawer_rect != Some(rect) {
                 let _ = drawer_win.set_position(PhysicalPosition::new(rect.x, rect.y));
@@ -407,8 +463,14 @@ pub fn sync_overlay_windows_v2(
                 cache.last_drawer_rect = Some(rect);
             }
             if !cache.drawer_visible {
+                let _ = set_overlay_interactive(&drawer_win, interactive);
                 show_window_no_activate(&drawer_win);
                 cache.drawer_visible = true;
+            } else if should_reassert_topmost {
+                if interactive {
+                    let _ = set_overlay_interactive(&drawer_win, true);
+                }
+                reassert_topmost_no_activate(&drawer_win);
             }
         } else if cache.drawer_visible {
             hide_window_quiet(&drawer_win);

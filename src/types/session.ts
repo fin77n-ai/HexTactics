@@ -109,6 +109,7 @@ export interface TrackSummaryView {
   skillPriorityNote: string;
   isManuallySelected: boolean;
   affinityScore: number;
+  liveReason: string;
   coreItemPreviews: ItemSlotView[];
 }
 
@@ -195,6 +196,7 @@ export interface SessionProjection {
     stage: number;
     ownedAugments: OwnedAugmentView[];
     offeredAugments: string[];
+    lastOfferedAugments?: OwnedAugmentView[];
     selectedTrackId: string | null;
     board: BoardView;
     hasLiveMatch: boolean;
@@ -203,6 +205,9 @@ export interface SessionProjection {
   ui: {
     showHud: boolean;
     showDrawer: boolean;
+    drawerPinned: boolean;
+    drawerOffsetX: number;
+    drawerOffsetY: number;
     overlayInteractive: boolean;
     coachTip: string | null;
     byokConfigured?: boolean;
@@ -217,11 +222,14 @@ export type SessionCommand =
   | { type: 'cycle_track' }
   | { type: 'lock_augment'; augmentId: string }
   | { type: 'remove_augment'; augmentId: string }
+  | { type: 'replace_last_augment'; augmentId: string }
   | { type: 'offer_cards'; augmentIds: string[]; isReroll?: boolean }
   | { type: 'update_board'; patch: BoardPatchInput }
   | { type: 'load_preset'; presetId: string }
   | { type: 'toggle_hud' }
   | { type: 'toggle_drawer' }
+  | { type: 'set_drawer_pinned'; pinned?: boolean }
+  | { type: 'nudge_drawer_offset'; dx: number; dy: number; reset?: boolean }
   | { type: 'set_overlay_interactive'; interactive?: boolean }
   | { type: 'toggle_owned_item'; itemId: string }
   | { type: 'set_enemy_melee_count'; count: number | null }

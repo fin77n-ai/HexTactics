@@ -88,18 +88,21 @@ export function AugmentBadge({
   const style = RARITY_STYLES[rarity] ?? RARITY_STYLES.silver;
   return (
     <span
-      className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] font-medium ${style.badge}`}
+      className={`inline-flex items-center gap-1.5 rounded-md border py-0.5 pl-2 ${
+        removable && onRemove ? 'pr-1' : 'pr-2'
+      } text-xs font-semibold ${style.badge}`}
     >
-      <span className={`h-1.5 w-1.5 rounded-full ${style.dot}`} />
-      <span className="max-w-[108px] truncate">{name}</span>
+      <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${style.dot}`} />
+      <span className="max-w-[116px] truncate">{name}</span>
       {removable && onRemove && (
         <button
           type="button"
           onClick={onRemove}
-          title={`移除 ${name}`}
-          className="ml-0.5 rounded px-1 text-[10px] text-white/60 transition hover:bg-white/15 hover:text-white"
+          title="点击移除此海克斯"
+          aria-label={`移除 ${name}`}
+          className="ml-0.5 inline-flex items-center justify-center rounded border border-white/15 bg-black/30 px-1.5 py-0.5 text-xs font-extrabold leading-none text-white/85 transition hover:border-rose-400 hover:bg-rose-500/85 hover:text-white"
         >
-          ×
+          ✕
         </button>
       )}
     </span>

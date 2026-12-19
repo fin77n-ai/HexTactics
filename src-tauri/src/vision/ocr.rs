@@ -148,11 +148,10 @@ pub(crate) fn weighted_char_edit_distance(a: &str, b: &str) -> f64 {
     prev[m]
 }
 
-fn has_char_or_lookalike_overlap(a: &str, b: &str) -> bool {
-    a.chars().any(|ca| {
-        b.chars()
-            .any(|cb| ca == cb || is_cjk_lookalike(ca, cb))
-    })
+fn count_char_or_lookalike_overlap(a: &str, b: &str) -> usize {
+    b.chars()
+        .filter(|&cb| a.chars().any(|ca| ca == cb || is_cjk_lookalike(ca, cb)))
+        .count()
 }
 
 pub(crate) fn build_dict(augments: &HashMap<String, AugmentMeta>) -> Vec<AugmentDictEntry> {
@@ -168,24 +167,63 @@ pub(crate) fn build_dict(augments: &HashMap<String, AugmentMeta>) -> Vec<Augment
     dict
 }
 
+fn is_ui_chrome_noise(cleaned: &str) -> bool {
+    matches!(
+        cleaned,
+        "海克斯"
+            | "海克斯科技"
+            | "海克斯强化"
+            | "海克斯科技强化"
+            | "海克斯大乱斗"
+            | "海克斯科技大乱斗"
+            | "选择一个"
+            | "选择强化"
+            | "选择一个强化"
+            | "选择一个海克斯"
+            | "选择一个海克斯强化"
+            | "选择一个海克斯科技强化"
+            | "白银"
+            | "黄金"
+            | "棱彩"
+            | "刷新"
+            | "重新随机"
+            | "龙魂"
+    )
+}
+
 pub(crate) fn match_augment(
     ocr_clean: &str,
     detected_tier: Option<AugmentRarity>,
     dict: &[AugmentDictEntry],
 ) -> Option<(String, String, f64)> {
     let ocr_char_len = ocr_clean.chars().count();
-    if ocr_char_len == 0 || ocr_char_len > 64 || dict.is_empty() {
+    if ocr_char_len == 0 || ocr_char_len > 64 || dict.is_empty() || is_ui_chrome_noise(ocr_clean) {
         return None;
     }
     let bang_ocr = ocr_clean.chars().filter(|c| *c == '\u{FF01}').count() as isize;
 
     let mut best: Option<(&AugmentDictEntry, f64)> = None;
     for entry in dict {
+        if entry.name.ends_with("龙魂") && !ocr_clean.contains('龙') && !ocr_clean.contains('魂') {
+            continue;
+        }
         let entry_char_len = entry.name.chars().count();
-        if entry_char_len <= 4 && !has_char_or_lookalike_overlap(ocr_clean, &entry.name) {
+        let overlap_chars = count_char_or_lookalike_overlap(ocr_clean, &entry.name);
+        if entry_char_len <= 4 && overlap_chars == 0 {
+            continue;
+        }
+        if entry_char_len >= 4
+            && (ocr_char_len < 2 || ocr_char_len < entry_char_len.div_ceil(2) || overlap_chars < 2)
+        {
             continue;
         }
         let dist = weighted_char_edit_distance(ocr_clean, &entry.name);
+        if entry_char_len >= 4 {
+            let max_dist = (entry_char_len as f64 * 0.34).clamp(1.5, 2.2);
+            if dist > max_dist {
+                continue;
+            }
+        }
         let tier_penalty = match detected_tier {
             Some(t) if t != entry.rarity => 1.5,
             _ => 0.0,
@@ -206,7 +244,7 @@ pub(crate) fn match_augment(
         } else if char_len == 3 {
             1.35
         } else {
-            (char_len as f64 * 0.42).max(1.8)
+            (char_len as f64 * 0.38).clamp(1.8, 2.5)
         };
         if cost <= max_cost {
             return Some((entry.id.clone(), entry.name.clone(), cost));
@@ -673,5 +711,76 @@ mod tests {
         assert_eq!(enhanced.get_pixel(1, 0)[0], 248);
         let mid = enhanced.get_pixel(2, 0)[0];
         assert!(mid > 100 && mid < 165, "antialiased edge preserved: {mid}");
+    }
+
+    #[test]
+    fn ocr_rejects_ui_banner_chrome_noise() {
+        let mut dict = sample_dict();
+        dict.extend([
+            AugmentDictEntry {
+                id: "1416".to_string(),
+                name: "海克斯科技龙魂".to_string(),
+                rarity: AugmentRarity::Silver,
+            },
+            AugmentDictEntry {
+                id: "1046".to_string(),
+                name: "炼狱龙魂".to_string(),
+                rarity: AugmentRarity::Silver,
+            },
+            AugmentDictEntry {
+                id: "1308".to_string(),
+                name: "火狐".to_string(),
+                rarity: AugmentRarity::Silver,
+            },
+        ]);
+
+        for noise in [
+            "海克斯科技",
+            "海克斯科技强化",
+            "选择一个海克斯",
+            "海克斯大乱斗",
+            "龙魂",
+            "棱彩",
+        ] {
+            let clean = clean_ocr_text(noise);
+            assert!(
+                match_augment(&clean, None, &dict).is_none(),
+                "UI banner noise `{noise}` must return None"
+            );
+        }
+    }
+
+    #[test]
+    fn ocr_still_matches_dragon_souls_and_short_augments() {
+        let mut dict = sample_dict();
+        dict.extend([
+            AugmentDictEntry {
+                id: "1416".to_string(),
+                name: "海克斯科技龙魂".to_string(),
+                rarity: AugmentRarity::Silver,
+            },
+            AugmentDictEntry {
+                id: "1046".to_string(),
+                name: "炼狱龙魂".to_string(),
+                rarity: AugmentRarity::Silver,
+            },
+            AugmentDictEntry {
+                id: "1308".to_string(),
+                name: "火狐".to_string(),
+                rarity: AugmentRarity::Silver,
+            },
+        ]);
+
+        for (raw, expected_id) in [
+            ("海克斯科技龙魂", "1416"),
+            ("海克斯科龙魂", "1416"),
+            ("炼狱龙魂", "1046"),
+            ("火狐", "1308"),
+        ] {
+            let clean = clean_ocr_text(raw);
+            let matched = match_augment(&clean, Some(AugmentRarity::Silver), &dict)
+                .unwrap_or_else(|| panic!("expected `{raw}` to match `{expected_id}`"));
+            assert_eq!(matched.0, expected_id);
+        }
     }
 }

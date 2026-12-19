@@ -87,17 +87,28 @@ export function App() {
 
   if (windowMode === 'tactics-drawer') {
     return (
-      <div className={projection.ui.showDrawer ? 'w-[416px] bg-transparent p-0.5' : 'w-[316px] bg-transparent p-0.5'}>
+      <div
+        className={
+          projection.ui.showDrawer
+            ? 'w-[416px] bg-transparent p-0.5'
+            : 'w-[292px] overflow-hidden bg-transparent p-0.5'
+        }
+      >
         <TacticsDrawer
           projection={projection}
           catalog={catalog}
           collapsed={!projection.ui.showDrawer}
           onToggleCollapse={() => dispatch({ type: 'toggle_drawer' })}
+          onTogglePin={() => dispatch({ type: 'set_drawer_pinned' })}
+          onNudgeDrawerOffset={(dx, dy, reset) =>
+            dispatch({ type: 'nudge_drawer_offset', dx, dy, reset })
+          }
           onSelectHero={(heroId) => dispatch({ type: 'select_hero', heroId })}
           onSetBand={(band) => dispatch({ type: 'set_band', band })}
           onSelectTrack={(trackId) => dispatch({ type: 'select_track', trackId })}
           onLockAugment={(augmentId) => dispatch({ type: 'lock_augment', augmentId })}
           onRemoveAugment={(augmentId) => dispatch({ type: 'remove_augment', augmentId })}
+          onReplaceLastAugment={(augmentId) => dispatch({ type: 'replace_last_augment', augmentId })}
           onToggleOwnedItem={(itemId) => dispatch({ type: 'toggle_owned_item', itemId })}
           onSetEnemyMeleeCount={(count) => dispatch({ type: 'set_enemy_melee_count', count })}
           onToggleInteractive={() => dispatch({ type: 'set_overlay_interactive' })}
