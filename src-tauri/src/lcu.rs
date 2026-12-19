@@ -3,23 +3,33 @@ use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashSet;
-use std::fs;
-#[cfg(target_os = "windows")]
-use std::path::Path;
-use std::path::PathBuf;
+use std::fs::{self, File};
+use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[cfg(target_os = "windows")]
-const MAX_DRIVE_ROOT_ENTRIES: usize = 64;
+const MAX_SCAN_ENTRIES_PER_DIR: usize = 48;
+const MAX_LOG_FILES_PER_DIR: usize = 3;
+const MAX_LOG_AGE_SECS: u64 = 12 * 3600;
+const MAX_LOG_READ_BYTES: u64 = 256 * 1024;
 const LCU_REQUEST_TIMEOUT_MS: u64 = 700;
 const LCU_CONNECT_TIMEOUT_MS: u64 = 400;
 
-/// Parsed credentials from the League Client `lockfile`.
+/// Parsed credentials from the League Client `lockfile` or WeGame log fallback.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct LcuCredentials {
     pub port: u16,
     pub password: String,
     pub protocol: String,
+}
+
+/// High-level LCU connection and Champ Select polling state.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub enum LcuPollState {
+    Offline,
+    LobbyIdle,
+    InChampSelect(ChampSelectRawSnapshot),
 }
 
 /// Raw Champ Select snapshot read from local LCU `/lol-champ-select/v1/session`.
@@ -67,45 +77,152 @@ pub fn parse_lockfile_content(raw: &str) -> Option<LcuCredentials> {
     })
 }
 
-/// Build candidate `lockfile` paths for a given Windows drive letter (e.g. `'C'`).
-#[cfg(target_os = "windows")]
-fn windows_drive_candidate_paths(drive: char) -> Vec<PathBuf> {
-    let root = format!("{drive}:\\");
-    let root_path = Path::new(&root);
-    let mut paths = vec![
-        root_path.join(r"WeGameApps\英雄联盟\LeagueClient\lockfile"),
-        root_path.join(r"英雄联盟\LeagueClient\lockfile"),
-        root_path.join(r"Program Files\腾讯游戏\英雄联盟\LeagueClient\lockfile"),
-        root_path.join(r"Program Files (x86)\腾讯游戏\英雄联盟\LeagueClient\lockfile"),
-        root_path.join(r"腾讯游戏\英雄联盟\LeagueClient\lockfile"),
-        root_path.join(r"Game\英雄联盟\LeagueClient\lockfile"),
-        root_path.join(r"Games\英雄联盟\LeagueClient\lockfile"),
-        root_path.join(r"Riot Games\League of Legends\lockfile"),
-    ];
+fn extract_flag_value<'a>(chunk: &'a str, flag: &str) -> Option<&'a str> {
+    let idx = chunk.find(flag)?;
+    let mut rest = &chunk[idx + flag.len()..];
+    if let Some(stripped) = rest.strip_prefix('"').or_else(|| rest.strip_prefix('\'')) {
+        rest = stripped;
+    }
+    let end = rest
+        .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ';' | ')' | ']' | '}'))
+        .unwrap_or(rest.len());
+    let val = &rest[..end];
+    if val.is_empty() {
+        None
+    } else {
+        Some(val)
+    }
+}
 
-    // Fast bounded 1-level scan on existing drive roots:
-    // `{drive}:\*\英雄联盟\LeagueClient\lockfile` and `{drive}:\*\LeagueClient\lockfile`
-    if let Ok(entries) = fs::read_dir(root_path) {
-        for entry in entries.take(MAX_DRIVE_ROOT_ENTRIES).flatten() {
-            let dir_path = entry.path();
-            if dir_path.is_dir() {
-                paths.push(dir_path.join("英雄联盟").join("LeagueClient").join("lockfile"));
-                paths.push(dir_path.join("LeagueClient").join("lockfile"));
+fn parse_lcu_url_credentials(chunk: &str, prefix: &str, protocol: &str) -> Option<LcuCredentials> {
+    let mut search = chunk;
+    while let Some(idx) = search.find(prefix) {
+        let after = &search[idx + prefix.len()..];
+        if let Some(at_idx) = after.find('@') {
+            let token = &after[..at_idx];
+            if !token.is_empty() && !token.chars().any(char::is_whitespace) {
+                let host_part = &after[at_idx + 1..];
+                if let Some(port_part) = host_part.strip_prefix("127.0.0.1:") {
+                    let digits_len = port_part
+                        .bytes()
+                        .take_while(|b| b.is_ascii_digit())
+                        .count();
+                    if digits_len > 0 {
+                        if let Ok(port) = port_part[..digits_len].parse::<u16>() {
+                            if port > 0 {
+                                return Some(LcuCredentials {
+                                    port,
+                                    password: token.to_string(),
+                                    protocol: protocol.to_string(),
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        search = after;
+    }
+    None
+}
+
+/// Extract LCU connection credentials from a LeagueClient log chunk.
+///
+/// Supports both CLI flag style (`--app-port=NNNNN` + `--remoting-auth-token=XXXXX`)
+/// and loopback URL style (`https://riot:XXXXX@127.0.0.1:NNNNN`).
+pub fn parse_lcu_log_credentials(chunk: &str) -> Option<LcuCredentials> {
+    if let (Some(port_str), Some(token)) = (
+        extract_flag_value(chunk, "--app-port="),
+        extract_flag_value(chunk, "--remoting-auth-token="),
+    ) {
+        if let Ok(port) = port_str.parse::<u16>() {
+            if port > 0 {
+                return Some(LcuCredentials {
+                    port,
+                    password: token.to_string(),
+                    protocol: "https".to_string(),
+                });
             }
         }
     }
 
-    paths
+    parse_lcu_url_credentials(chunk, "https://riot:", "https")
+        .or_else(|| parse_lcu_url_credentials(chunk, "http://riot:", "http"))
 }
 
-/// Collect candidate lockfile paths using pure filesystem inspection.
-fn collect_candidate_lockfile_paths() -> Vec<PathBuf> {
-    let mut candidates = Vec::new();
+#[cfg(target_os = "windows")]
+fn is_skipped_windows_dir(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return true;
+    };
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "windows"
+            | "users"
+            | "$recycle.bin"
+            | "system volume information"
+            | "programdata"
+            | "recovery"
+    )
+}
 
-    if let Ok(env_path) = std::env::var("HEXTACTICS_LCU_LOCKFILE") {
-        let trimmed = env_path.trim();
+/// Build candidate LeagueClient directories for a given Windows drive letter (e.g. `'C'`).
+#[cfg(target_os = "windows")]
+fn windows_drive_candidate_dirs(drive: char) -> Vec<PathBuf> {
+    let root = format!("{drive}:\\");
+    let root_path = Path::new(&root);
+    let mut dirs = vec![
+        root_path.join(r"WeGameApps\英雄联盟\LeagueClient"),
+        root_path.join(r"英雄联盟\LeagueClient"),
+        root_path.join(r"腾讯游戏\英雄联盟\LeagueClient"),
+        root_path.join(r"Program Files\腾讯游戏\英雄联盟\LeagueClient"),
+        root_path.join(r"Program Files (x86)\腾讯游戏\英雄联盟\LeagueClient"),
+        root_path.join(r"Program Files\WeGameApps\英雄联盟\LeagueClient"),
+        root_path.join(r"Program Files (x86)\WeGameApps\英雄联盟\LeagueClient"),
+        root_path.join(r"Program Files\英雄联盟\LeagueClient"),
+        root_path.join(r"Program Files (x86)\英雄联盟\LeagueClient"),
+        root_path.join(r"Riot Games\League of Legends"),
+    ];
+
+    // Bounded 1-level and 2-level scan on existing drive roots.
+    if let Ok(level1_entries) = fs::read_dir(root_path) {
+        for entry1 in level1_entries.take(MAX_SCAN_ENTRIES_PER_DIR).flatten() {
+            let dir1 = entry1.path();
+            if !dir1.is_dir() || is_skipped_windows_dir(&dir1) {
+                continue;
+            }
+            dirs.push(dir1.join("英雄联盟").join("LeagueClient"));
+            dirs.push(dir1.join("WeGameApps").join("英雄联盟").join("LeagueClient"));
+            dirs.push(dir1.join("腾讯游戏").join("英雄联盟").join("LeagueClient"));
+            dirs.push(dir1.join("LeagueClient"));
+
+            if let Ok(level2_entries) = fs::read_dir(&dir1) {
+                for entry2 in level2_entries.take(MAX_SCAN_ENTRIES_PER_DIR).flatten() {
+                    let dir2 = entry2.path();
+                    if !dir2.is_dir() || is_skipped_windows_dir(&dir2) {
+                        continue;
+                    }
+                    dirs.push(dir2.join("英雄联盟").join("LeagueClient"));
+                    dirs.push(dir2.join("WeGameApps").join("英雄联盟").join("LeagueClient"));
+                    dirs.push(dir2.join("腾讯游戏").join("英雄联盟").join("LeagueClient"));
+                }
+            }
+        }
+    }
+
+    dirs
+}
+
+/// Collect candidate LeagueClient directories using pure filesystem inspection.
+fn collect_candidate_league_client_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+
+    if let Ok(env_dir) = std::env::var("HEXTACTICS_LOL_DIR") {
+        let trimmed = env_dir.trim();
         if !trimmed.is_empty() {
-            candidates.push(PathBuf::from(trimmed));
+            let base = PathBuf::from(trimmed);
+            dirs.push(base.join("LeagueClient"));
+            dirs.push(base);
         }
     }
 
@@ -114,12 +231,12 @@ fn collect_candidate_lockfile_paths() -> Vec<PathBuf> {
         for drive in 'C'..='Z' {
             let root = format!("{drive}:\\");
             if Path::new(&root).exists() {
-                candidates.extend(windows_drive_candidate_paths(drive));
+                dirs.extend(windows_drive_candidate_dirs(drive));
             }
         }
     }
 
-    candidates
+    dirs
 }
 
 /// Pick the most recently modified readable lockfile whose parsed credentials succeed.
@@ -149,10 +266,106 @@ pub fn discover_lcu_credentials_in_paths(paths: &[PathBuf]) -> Option<LcuCredent
     best.map(|(_, creds)| creds)
 }
 
-/// Pure filesystem lockfile discovery (zero process or memory inspection).
+fn read_log_prefix(path: &Path) -> Option<String> {
+    let file = File::open(path).ok()?;
+    let mut buf = Vec::new();
+    file.take(MAX_LOG_READ_BYTES).read_to_end(&mut buf).ok()?;
+    Some(String::from_utf8_lossy(&buf).into_owned())
+}
+
+fn discover_credentials_in_log_dir(dir: &Path) -> Option<(SystemTime, LcuCredentials)> {
+    let logs_dir = dir.join("Logs").join("LeagueClient Logs");
+    let entries = fs::read_dir(&logs_dir).ok()?;
+    let now = SystemTime::now();
+    let max_age = Duration::from_secs(MAX_LOG_AGE_SECS);
+
+    let mut recent_logs: Vec<(SystemTime, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !(name.ends_with("_LeagueClientUx.log") || name.ends_with("_LeagueClient.log")) {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let Ok(mtime) = meta.modified() else {
+            continue;
+        };
+        let age = now.duration_since(mtime).unwrap_or(Duration::ZERO);
+        if age > max_age {
+            continue;
+        }
+        recent_logs.push((mtime, path));
+    }
+
+    recent_logs.sort_by_key(|a| std::cmp::Reverse(a.0));
+    for (mtime, path) in recent_logs.into_iter().take(MAX_LOG_FILES_PER_DIR) {
+        if let Some(chunk) = read_log_prefix(&path) {
+            if let Some(creds) = parse_lcu_log_credentials(&chunk) {
+                return Some((mtime, creds));
+            }
+        }
+    }
+
+    None
+}
+
+/// Discover LCU credentials across candidate LeagueClient directories using both
+/// `lockfile` (Method A) and recent `Logs/LeagueClient Logs` fallback (Method B).
+pub fn discover_lcu_credentials_in_dirs(dirs: &[PathBuf]) -> Option<LcuCredentials> {
+    let mut best: Option<(SystemTime, LcuCredentials)> = None;
+
+    for dir in dirs {
+        if !dir.is_dir() {
+            continue;
+        }
+
+        // Method A: `<dir>/lockfile`
+        let lockfile_path = dir.join("lockfile");
+        if let Ok(content) = fs::read_to_string(&lockfile_path) {
+            if let Some(creds) = parse_lockfile_content(&content) {
+                let mtime = fs::metadata(&lockfile_path)
+                    .and_then(|m| m.modified())
+                    .unwrap_or(UNIX_EPOCH);
+                let should_replace = best.as_ref().map_or(true, |(b, _)| mtime >= *b);
+                if should_replace {
+                    best = Some((mtime, creds));
+                }
+            }
+        }
+
+        // Method B: CN WeGame log fallback in `<dir>/Logs/LeagueClient Logs`
+        if let Some((mtime, creds)) = discover_credentials_in_log_dir(dir) {
+            let should_replace = best.as_ref().map_or(true, |(b, _)| mtime >= *b);
+            if should_replace {
+                best = Some((mtime, creds));
+            }
+        }
+    }
+
+    best.map(|(_, creds)| creds)
+}
+
+/// Pure filesystem LCU credential discovery (zero OS-level inspection).
 pub fn discover_lcu_credentials() -> Option<LcuCredentials> {
-    let candidates = collect_candidate_lockfile_paths();
-    discover_lcu_credentials_in_paths(&candidates)
+    if let Ok(env_path) = std::env::var("HEXTACTICS_LCU_LOCKFILE") {
+        let trimmed = env_path.trim();
+        if !trimmed.is_empty() {
+            let path = PathBuf::from(trimmed);
+            if let Some(creds) = discover_lcu_credentials_in_paths(&[path]) {
+                return Some(creds);
+            }
+        }
+    }
+
+    let dirs = collect_candidate_league_client_dirs();
+    discover_lcu_credentials_in_dirs(&dirs)
 }
 
 /// Parse `/lol-champ-select/v1/session` JSON into a `ChampSelectRawSnapshot`.
@@ -252,9 +465,60 @@ impl LcuPoller {
         self.cached_creds = None;
     }
 
+    /// Poll local LCU and distinguish `Offline`, `LobbyIdle`, and `InChampSelect`.
+    ///
+    /// - Returns `LcuPollState::LobbyIdle` when LCU responds with HTTP `404` or `400`
+    ///   (or an empty session payload): the client is alive and connected, just not in Champ Select.
+    /// - Clears cached credentials and returns `LcuPollState::Offline` on network failure,
+    ///   timeout, or `401`/`403` auth rejection so the next poll re-discovers fresh port/token.
+    pub fn poll_state(&mut self) -> LcuPollState {
+        if self.cached_creds.is_none() {
+            self.cached_creds = discover_lcu_credentials();
+        }
+        let Some(creds) = self.cached_creds.clone() else {
+            return LcuPollState::Offline;
+        };
+
+        let scheme = if creds.protocol == "http" {
+            "http"
+        } else {
+            "https"
+        };
+        let url = format!("{scheme}://127.0.0.1:{}/lol-champ-select/v1/session", creds.port);
+
+        let resp = match self
+            .client
+            .get(&url)
+            .basic_auth("riot", Some(&creds.password))
+            .send()
+        {
+            Ok(r) => r,
+            Err(_) => {
+                self.cached_creds = None;
+                return LcuPollState::Offline;
+            }
+        };
+
+        match resp.status() {
+            StatusCode::NOT_FOUND | StatusCode::BAD_REQUEST => LcuPollState::LobbyIdle,
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
+                self.cached_creds = None;
+                LcuPollState::Offline
+            }
+            status if !status.is_success() => LcuPollState::LobbyIdle,
+            _ => match resp.json::<Value>() {
+                Ok(val) => match parse_champ_select_session_json(&val) {
+                    Some(snap) => LcuPollState::InChampSelect(snap),
+                    None => LcuPollState::LobbyIdle,
+                },
+                Err(_) => LcuPollState::LobbyIdle,
+            },
+        }
+    }
+
     /// Poll `GET https://127.0.0.1:{port}/lol-champ-select/v1/session`.
     ///
-    /// - Returns `Ok(None)` when no lockfile is found or LCU returns `404` (not in Champ Select).
+    /// - Returns `Ok(None)` when no credentials are found or LCU returns `404`/`400` (not in Champ Select).
     /// - Returns `Ok(Some(snapshot))` when an active Champ Select session is parsed.
     /// - Clears cached credentials and returns `Err(...)` on connection failure or `401`/`403`.
     pub fn poll_champ_select(&mut self) -> Result<Option<ChampSelectRawSnapshot>, String> {
@@ -286,7 +550,7 @@ impl LcuPoller {
         };
 
         match resp.status() {
-            StatusCode::NOT_FOUND => Ok(None),
+            StatusCode::NOT_FOUND | StatusCode::BAD_REQUEST => Ok(None),
             StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
                 self.cached_creds = None;
                 Err(format!("LCU auth rejected: HTTP {}", resp.status()))
@@ -424,5 +688,64 @@ mod tests {
             }
         });
         assert!(parse_champ_select_session_json(&no_picks).is_none());
+    }
+
+    #[test]
+    fn parse_lcu_log_credentials_cli_flags_and_url_formats() {
+        let cli_log = r#"000000.001| OKAY| Command line: "LeagueClientUx.exe" "--app-port=58421" "--remoting-auth-token=WeGame_Tok3n-XYZ" "--riotclient-app-port=12345""#;
+        let creds_cli = parse_lcu_log_credentials(cli_log).expect("CLI flags credentials");
+        assert_eq!(
+            creds_cli,
+            LcuCredentials {
+                port: 58421,
+                password: "WeGame_Tok3n-XYZ".to_string(),
+                protocol: "https".to_string(),
+            }
+        );
+
+        let url_log = "000001.234| ALWAYS| Connected to https://riot:UrlToken_987@127.0.0.1:61234/lol-champ-select/v1/session\n";
+        let creds_url = parse_lcu_log_credentials(url_log).expect("URL credentials");
+        assert_eq!(
+            creds_url,
+            LcuCredentials {
+                port: 61234,
+                password: "UrlToken_987".to_string(),
+                protocol: "https".to_string(),
+            }
+        );
+
+        assert!(parse_lcu_log_credentials("no credentials here").is_none());
+        assert!(parse_lcu_log_credentials("--app-port=0 --remoting-auth-token=abc").is_none());
+    }
+
+    #[test]
+    fn discover_credentials_cn_wegame_log_fallback_without_lockfile() {
+        let root = std::env::temp_dir().join(format!(
+            "hextactics_wegame_log_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+
+        let league_client_dir = root.join("LeagueClient");
+        let logs_dir = league_client_dir.join("Logs").join("LeagueClient Logs");
+        fs::create_dir_all(&logs_dir).expect("create CN WeGame logs dir");
+
+        // Ensure lockfile does NOT exist.
+        assert!(!league_client_dir.join("lockfile").exists());
+
+        let log_file = logs_dir.join("2026-12-19T17-00-00_1234_LeagueClientUx.log");
+        fs::write(
+            &log_file,
+            "000000.000| ALWAYS| Launching UX with --remoting-auth-token=CN_WeGame_Pass --app-port=59999\n",
+        )
+        .expect("write LeagueClientUx log");
+
+        let found = discover_lcu_credentials_in_dirs(std::slice::from_ref(&league_client_dir))
+            .expect("should discover credentials from CN WeGame log without lockfile");
+        assert_eq!(found.port, 59999);
+        assert_eq!(found.password, "CN_WeGame_Pass");
+        assert_eq!(found.protocol, "https");
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

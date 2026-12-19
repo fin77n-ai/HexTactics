@@ -1,47 +1,32 @@
 import {
-  Activity,
-  Camera,
+  Check,
   Clock,
-  Eye,
-  FlaskConical,
+  Coins,
   Footprints,
   Gem,
-  Layers,
-  LayoutDashboard,
-  Lock,
   Plus,
-  Radio,
+  Radar,
   RefreshCw,
   RotateCcw,
-  ScanSearch,
   Search,
+  Settings,
   Sparkles,
+  Swords,
   Type,
-  Unlock,
-  Users,
-  Wand2,
   X,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  filterAugments,
-  filterHeroes,
-  pickRandomOffer,
-  type RarityFilter,
-} from '../bridge/catalogHelpers';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { filterAugments, filterHeroes } from '../bridge/catalogHelpers';
 import { UI_SCALE_OPTIONS, type UiScale } from '../hooks/useUiScale';
 import type {
+  AugmentRarity,
   CatalogSnapshot,
   RoiDiagnosticResult,
   SessionCommand,
   SessionProjection,
 } from '../types/session';
-import { BattlegroundsWorkbench } from './BattlegroundsWorkbench';
-import { formatRatePct } from '../utils/format';
-import { CardsHud } from './CardsHud';
-import { AugmentBadge, GameAvatar } from './GameIcons';
-import { OverlayInspector } from './OverlayInspector';
-import { TacticsDrawer } from './TacticsDrawer';
+import { formatRatePct, formatSignedRatePct } from '../utils/format';
+import { GameAvatar } from './GameIcons';
 
 interface ConsoleWorkspaceProps {
   projection: SessionProjection;
@@ -51,19 +36,6 @@ interface ConsoleWorkspaceProps {
   onSetUiScale?: (scale: UiScale) => void;
   onCycleUiScale?: () => void;
   onExportRoiDiagnostic?: () => Promise<RoiDiagnosticResult>;
-}
-
-type WorkspaceTab = 'live' | 'lab' | 'inspector';
-
-function sensorBadgeStyle(status: string): { dot: string; text: string; label: string } {
-  const s = status.toLowerCase();
-  if (s === 'connected' || s === 'active' || s === 'ok' || s === 'ready') {
-    return { dot: 'bg-emerald-400', text: 'text-emerald-300', label: '已连接' };
-  }
-  if (s === 'idle' || s === 'standby' || s === 'waiting' || s === 'degraded') {
-    return { dot: 'bg-amber-400', text: 'text-amber-300', label: '待机监听' };
-  }
-  return { dot: 'bg-rose-400', text: 'text-rose-300', label: '未连接' };
 }
 
 export interface ConsoleKeyDownContext {
@@ -76,7 +48,10 @@ export interface ConsoleKeyDownContext {
 }
 
 export function handleConsoleKeyDown(
-  e: Pick<KeyboardEvent, 'isComposing' | 'keyCode' | 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey' | 'key' | 'preventDefault'>,
+  e: Pick<
+    KeyboardEvent,
+    'isComposing' | 'keyCode' | 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey' | 'key' | 'preventDefault'
+  >,
   ctx: ConsoleKeyDownContext,
 ): boolean {
   if (e.isComposing || e.keyCode === 229) return false;
@@ -122,93 +97,96 @@ export function handleConsoleKeyDown(
   return false;
 }
 
+function augRarityRing(rarity: AugmentRarity): string {
+  if (rarity === 'prismatic') {
+    return 'border-cyan-300/70 bg-gradient-to-br from-cyan-500/20 via-fuchsia-500/20 to-amber-400/20 text-cyan-200';
+  }
+  if (rarity === 'gold') {
+    return 'border-amber-400/70 bg-amber-500/20 text-amber-200';
+  }
+  return 'border-slate-400/50 bg-slate-500/20 text-slate-200';
+}
+
+function AugmentIcon({
+  src,
+  name,
+  rarity,
+}: {
+  src?: string;
+  name: string;
+  rarity: AugmentRarity;
+}) {
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
+
+  if (!src || failed) {
+    return (
+      <span
+        className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border ${augRarityRing(rarity)}`}
+        aria-hidden="true"
+      >
+        <Gem className="h-3.5 w-3.5" />
+      </span>
+    );
+  }
+
+  return (
+    <img
+      src={src}
+      alt={name}
+      loading="lazy"
+      onError={() => setFailed(true)}
+      className={`h-7 w-7 shrink-0 rounded-lg border object-cover ${augRarityRing(rarity)}`}
+    />
+  );
+}
+
 export function ConsoleWorkspace({
   projection,
   catalog,
   onDispatch,
   uiScale = '115',
   onSetUiScale,
-  onCycleUiScale,
-  onExportRoiDiagnostic,
 }: ConsoleWorkspaceProps) {
-  const [activeTab, setActiveTab] = useState<WorkspaceTab>('live');
   const [heroQuery, setHeroQuery] = useState('');
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [augPickerOpen, setAugPickerOpen] = useState(false);
   const [augQuery, setAugQuery] = useState('');
-  const [augRarity, setAugRarity] = useState<RarityFilter>('all');
-  const [draftOfferIds, setDraftOfferIds] = useState<string[]>([]);
-  const [roiNotice, setRoiNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const heroSearchRef = useRef<HTMLInputElement | null>(null);
 
-  const { state, plan, ui, sensors } = projection;
+  const { state, plan, sensors, champSelect } = projection;
 
-  const liveBadge = sensorBadgeStyle(sensors.liveClientStatus);
-  const visionBadge = sensorBadgeStyle(sensors.visionStatus);
-
-  const ownedSet = useMemo(
+  const ownedAugmentIds = useMemo(
     () => new Set(state.ownedAugments.map((a) => a.id)),
     [state.ownedAugments],
   );
 
   const filteredHeroes = useMemo(
-    () => filterHeroes(catalog.heroes, heroQuery, 18),
+    () => filterHeroes(catalog.heroes, heroQuery, 12),
     [catalog.heroes, heroQuery],
   );
 
   const filteredAugments = useMemo(
-    () => filterAugments(catalog.augments, ownedSet, augQuery, augRarity, 24),
-    [catalog.augments, ownedSet, augQuery, augRarity],
+    () => filterAugments(catalog.augments, ownedAugmentIds, augQuery, 'all', 24),
+    [catalog.augments, ownedAugmentIds, augQuery],
   );
 
-  const augById = useMemo(
-    () => new Map(catalog.augments.map((a) => [a.id, a])),
-    [catalog.augments],
-  );
+  const sortedBenchHeroes = useMemo(() => {
+    if (!champSelect?.benchHeroes) return [];
+    return [...champSelect.benchHeroes].sort((a, b) => b.winRate - a.winRate);
+  }, [champSelect?.benchHeroes]);
 
-  const toggleDraftAugment = (augmentId: string) => {
-    setDraftOfferIds((prev) => {
-      if (prev.includes(augmentId)) return prev.filter((id) => id !== augmentId);
-      if (prev.length >= 4) return [...prev.slice(1), augmentId];
-      return [...prev, augmentId];
-    });
-  };
+  const goldInt = Math.max(0, Math.floor(state.board.currentGold));
+  const starterItems = plan.starterBuilds?.[0] ?? [];
+  const bootsItems = (plan.recommendedBoots ?? []).slice(0, 2);
+  const topTrack = plan.activeTrack ?? plan.recommendedTracks[0] ?? null;
+  const targetAugs = (topTrack?.targetAugments ?? []).slice(0, 5);
 
-  const commitDraftOffer = (isReroll = false) => {
-    if (draftOfferIds.length === 0) return;
-    onDispatch({ type: 'offer_cards', augmentIds: draftOfferIds, isReroll });
-  };
-
-  const dealRandom = useCallback(
-    (count: 3 | 4, isReroll = false) => {
-      const ids = pickRandomOffer(catalog.augments, ownedSet, count, augRarity);
-      if (ids.length > 0) {
-        setDraftOfferIds(ids);
-        onDispatch({ type: 'offer_cards', augmentIds: ids, isReroll });
-      }
-    },
-    [catalog.augments, ownedSet, augRarity, onDispatch],
-  );
-
-  const handleExportRoi = async () => {
-    if (!onExportRoiDiagnostic) {
-      setRoiNotice({
-        kind: 'err',
-        text: '当前环境未挂载 ROI 导出通道（请在 Tauri 桌面端使用）',
-      });
-      return;
-    }
-    try {
-      const res = await onExportRoiDiagnostic();
-      setRoiNotice({
-        kind: 'ok',
-        text: `已导出 ROI 校准图 (${res.resolution} · ${res.source}) → ${res.path}`,
-      });
-    } catch (err) {
-      setRoiNotice({
-        kind: 'err',
-        text: err instanceof Error ? err.message : String(err),
-      });
-    }
-  };
+  const lcuConnected = sensors.lcuStatus === 'ok';
+  const lcuLabel = lcuConnected && sensors.lcuDetail ? sensors.lcuDetail : '等待大厅';
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -218,582 +196,689 @@ export function ConsoleWorkspace({
         onClearQueries: () => {
           setHeroQuery('');
           setAugQuery('');
+          setSettingsOpen(false);
         },
         onFocusHeroSearch: () => heroSearchRef.current?.focus(),
         onLockAugment: (augmentId) => onDispatch({ type: 'lock_augment', augmentId }),
-        onDealRandom: (count) => dealRandom(count, false),
+        onDealRandom: () => {},
       });
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [state.offeredAugments, onDispatch, dealRandom]);
+  }, [state.offeredAugments, onDispatch]);
 
   return (
-    <div className="min-h-screen bg-[#060911] text-[#F3EFE6]">
-      {/* Top Bar */}
-      <header className="hx-glass-shell sticky top-0 z-20 border-x-0 border-t-0 px-5 py-3">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div className="flex h-9 w-9 items-center justify-center rounded-lg border border-[#C8AA6E]/60 bg-gradient-to-br from-[#111E33] to-[#090D16] font-mono text-sm font-black text-[#0AC8B9]">
-              HX
-            </div>
-            <div>
-              <div className="flex flex-wrap items-center gap-2">
-                <h1 className="text-base font-extrabold tracking-wide text-[#F0E6D2]">
-                  HexTactics · 海克斯大乱斗实时战术参谋
-                </h1>
-                <span
-                  className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-semibold ${
-                    ui.byokConfigured
-                      ? 'border-emerald-400/40 bg-emerald-500/15 text-emerald-200'
-                      : 'border-[#0AC8B9]/35 bg-[#0AC8B9]/10 text-[#8FF6ED]'
-                  }`}
-                >
-                  {ui.byokConfigured ? 'AI教练: BYOK已连接' : '引擎: 纯本地零延迟'}
-                </span>
-                {state.board.isDead && (state.board.respawnTimer ?? 0) > 0 && (
-                  <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/50 bg-amber-500/20 px-2.5 py-0.5 font-mono text-xs font-bold tabular-nums text-[#FDE68A]">
-                    阵亡补装窗 · {(state.board.respawnTimer ?? 0).toFixed(0)}s 后复活
-                  </span>
-                )}
-              </div>
-              <p className="font-mono text-xs tabular-nums text-slate-300">
-                零注入用户态 · Patch {catalog.patch} · 英雄库 {catalog.heroes.length} · 海克斯库 {catalog.augments.length} · 模式：{sensors.mode}
-              </p>
-            </div>
+    <div className="min-h-screen bg-transparent text-[#F3EFE6]">
+      {/* Slim Top Header (52px) */}
+      <header className="hx-frosted-shell sticky top-0 z-30 flex h-[52px] items-center justify-between gap-3 border-x-0 border-t-0 px-4">
+        {/* Left: Logo + Title + 3 Clean Status Pills */}
+        <div className="flex min-w-0 items-center gap-3">
+          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-[#0ED3C5]/45 bg-[#0ED3C5]/15 font-mono text-xs font-black text-[#9DF7F0]">
+            HX
           </div>
+          <h1 className="shrink-0 text-sm font-extrabold tracking-wide text-[#F3EFE6]">
+            HexTactics 海克斯大乱斗参谋
+          </h1>
 
-          <div className="flex flex-wrap items-center gap-2">
-            {onSetUiScale && (
-              <div className="inline-flex items-center gap-1 rounded-lg border border-[#0AC8B9]/35 bg-[#050810] p-1 text-xs">
-                <span className="inline-flex items-center gap-1 px-1.5 font-semibold text-slate-300">
-                  <Type className="h-3.5 w-3.5 text-[#0AC8B9]" />
-                  字号:
-                </span>
-                {UI_SCALE_OPTIONS.map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => onSetUiScale(opt.id)}
-                    className={`rounded-md px-2 py-1 font-bold transition ${
-                      uiScale === opt.id
-                        ? 'bg-[#0AC8B9]/25 text-[#8FF6ED] ring-1 ring-[#0AC8B9]/60'
-                        : 'text-slate-300 hover:text-white'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
-            )}
+          <div className="hidden items-center gap-1.5 md:flex">
+            {/* 1) 选人大厅 */}
+            <span
+              data-testid="status-pill-lcu"
+              className="hx-frosted-pill inline-flex items-center gap-1.5 px-2.5 py-0.5 text-[11px] font-semibold text-slate-200"
+            >
+              <span
+                className={`h-2 w-2 rounded-full ${
+                  lcuConnected
+                    ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.85)]'
+                    : 'bg-amber-400/85'
+                }`}
+              />
+              <span className="text-slate-400">选人大厅</span>
+              <span className={lcuConnected ? 'text-emerald-200' : 'text-amber-200'}>
+                {lcuLabel}
+              </span>
+            </span>
 
-            <nav className="flex flex-wrap items-center gap-1 rounded-lg border border-[#C8AA6E]/25 bg-[#050810] p-1">
-            <button
-              type="button"
-              onClick={() => setActiveTab('live')}
-              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition ${
-                activeTab === 'live'
-                  ? 'bg-[#0AC8B9]/20 text-[#8FF6ED] ring-1 ring-[#0AC8B9]/50'
-                  : 'text-slate-400 hover:text-white'
-              }`}
+            {/* 2) 局内同步 */}
+            <span
+              data-testid="status-pill-live"
+              className="hx-frosted-pill inline-flex items-center gap-1.5 px-2.5 py-0.5 text-[11px] font-semibold text-slate-200"
             >
-              <LayoutDashboard className="h-3.5 w-3.5" />
-              参谋主控台 (Live Console)
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('lab')}
-              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition ${
-                activeTab === 'lab'
-                  ? 'bg-[#C8AA6E]/20 text-[#F0E6D2] ring-1 ring-[#C8AA6E]/50'
-                  : 'text-slate-400 hover:text-white'
-              }`}
+              <span
+                className={`h-2 w-2 rounded-full ${
+                  state.hasLiveMatch
+                    ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.85)]'
+                    : 'bg-slate-400/75'
+                }`}
+              />
+              <span className="text-slate-400">局内同步</span>
+              <span className={state.hasLiveMatch ? 'text-emerald-200' : 'text-slate-300'}>
+                {state.hasLiveMatch ? '已连接' : '对局待机'}
+              </span>
+            </span>
+
+            {/* 3) 识牌引擎 */}
+            <span
+              data-testid="status-pill-vision"
+              className="hx-frosted-pill inline-flex items-center gap-1.5 px-2.5 py-0.5 text-[11px] font-semibold text-slate-200"
             >
-              <FlaskConical className="h-3.5 w-3.5" />
-              局内实景演练 (16:9 Lab)
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('inspector')}
-              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition ${
-                activeTab === 'inspector'
-                  ? 'bg-emerald-500/20 text-emerald-200 ring-1 ring-emerald-400/50'
-                  : 'text-slate-400 hover:text-white'
-              }`}
-            >
-              <Layers className="h-3.5 w-3.5" />
-              双浮窗独立检视 (Inspector)
-            </button>
-          </nav>
+              <span className="h-2 w-2 rounded-full bg-cyan-400 shadow-[0_0_8px_rgba(34,211,238,0.85)]" />
+              <span className="text-slate-400">识牌引擎</span>
+              <span className="text-cyan-200">自动就绪</span>
+            </span>
           </div>
         </div>
-      </header>
 
-      <main className="mx-auto max-w-7xl p-5">
-        {activeTab === 'live' && (
-          <div className="flex flex-col gap-4">
-            {/* Sensor Health Cards */}
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-              <div className="rounded-xl border border-white/10 bg-[#090D16] p-4">
-                <div className="mb-1.5 flex items-center justify-between">
-                  <span className="inline-flex items-center gap-2 text-xs font-bold text-[#F0E6D2]">
-                    <Radio className="h-4 w-4 text-[#0AC8B9]" />
-                    LiveClient 2999 实时对局接口
-                  </span>
-                  <span className={`inline-flex items-center gap-1.5 text-xs font-semibold ${liveBadge.text}`}>
-                    <span className={`h-2 w-2 rounded-full ${liveBadge.dot}`} />
-                    {liveBadge.label}
-                  </span>
-                </div>
-                <p className="text-xs text-slate-400">{sensors.liveClientDetail}</p>
-              </div>
+        {/* Right: [Top 5% | 全分段] Toggle + [设置] Glass Button */}
+        <div className="relative flex shrink-0 items-center gap-2">
+          <div className="hx-frosted-pill inline-flex items-center p-0.5 text-[11px] font-bold">
+            <button
+              type="button"
+              onClick={() => onDispatch({ type: 'set_band', band: 'top' })}
+              className={`rounded-full px-2.5 py-1 transition ${
+                state.band === 'top'
+                  ? 'bg-[#0ED3C5]/25 text-[#9DF7F0]'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              Top 5%
+            </button>
+            <button
+              type="button"
+              onClick={() => onDispatch({ type: 'set_band', band: 'all' })}
+              className={`rounded-full px-2.5 py-1 transition ${
+                state.band === 'all'
+                  ? 'bg-white/15 text-white'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              全分段
+            </button>
+          </div>
 
-              <div className="rounded-xl border border-white/10 bg-[#090D16] p-4">
-                <div className="mb-1.5 flex items-center justify-between">
-                  <span className="inline-flex items-center gap-2 text-xs font-bold text-[#F0E6D2]">
-                    <ScanSearch className="h-4 w-4 text-[#C8AA6E]" />
-                    Vision OCR 海克斯选牌识别
-                  </span>
-                  <span className={`inline-flex items-center gap-1.5 text-xs font-semibold ${visionBadge.text}`}>
-                    <span className={`h-2 w-2 rounded-full ${visionBadge.dot}`} />
-                    {visionBadge.label}
-                  </span>
-                </div>
-                <p className="text-xs text-slate-400">{sensors.visionDetail}</p>
-              </div>
-            </div>
+          <button
+            type="button"
+            onClick={() => setSettingsOpen((v) => !v)}
+            className="hx-frosted-pill inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-slate-200 transition hover:border-white/30 hover:text-white"
+            aria-expanded={settingsOpen}
+          >
+            <Settings className="h-3.5 w-3.5 text-[#9DF7F0]" />
+            设置
+          </button>
 
-            {/* Quick Controls Bar */}
-            <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[#C8AA6E]/30 bg-[#090D16] p-3 text-xs">
-              <button
-                type="button"
-                onClick={() => onDispatch({ type: 'set_overlay_interactive' })}
-                className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 font-semibold transition ${
-                  ui.overlayInteractive
-                    ? 'border-emerald-400/70 bg-emerald-500/20 text-emerald-200'
-                    : 'border-slate-600/60 bg-[#0E1524] text-slate-200 hover:border-white/30'
-                }`}
-              >
-                {ui.overlayInteractive ? <Unlock className="h-3.5 w-3.5" /> : <Lock className="h-3.5 w-3.5" />}
-                Ctrl+Alt+C {ui.overlayInteractive ? '悬浮窗交互解锁' : '悬浮窗穿透防误触'}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => onDispatch({ type: 'toggle_hud' })}
-                className="inline-flex items-center gap-1.5 rounded-md border border-white/15 bg-[#0E1524] px-3 py-1.5 font-semibold text-slate-200 hover:border-[#0AC8B9]"
-              >
-                <Eye className="h-3.5 w-3.5 text-[#0AC8B9]" />
-                Ctrl+Alt+H 选牌条：{ui.showHud ? '显示' : '隐藏'}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => onDispatch({ type: 'toggle_drawer' })}
-                className="inline-flex items-center gap-1.5 rounded-md border border-white/15 bg-[#0E1524] px-3 py-1.5 font-semibold text-slate-200 hover:border-[#0AC8B9]"
-              >
-                <Activity className="h-3.5 w-3.5 text-[#C8AA6E]" />
-                Ctrl+Alt+T 战术抽屉：{ui.showDrawer ? '展开' : '折叠'}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => onDispatch({ type: 'trigger_rescan' })}
-                className="inline-flex items-center gap-1.5 rounded-md border border-[#0AC8B9]/40 bg-[#0AC8B9]/15 px-3 py-1.5 font-semibold text-[#8FF6ED] hover:bg-[#0AC8B9]/25"
-              >
-                <RefreshCw className="h-3.5 w-3.5" />
-                Ctrl+Alt+O 手动重扫
-              </button>
-
-              <button
-                type="button"
-                onClick={() => void handleExportRoi()}
-                className="inline-flex items-center gap-1.5 rounded-md border border-[#C8AA6E]/40 bg-[#C8AA6E]/15 px-3 py-1.5 font-semibold text-[#F0E6D2] hover:bg-[#C8AA6E]/25"
-              >
-                <Camera className="h-3.5 w-3.5 text-[#C8AA6E]" />
-                导出 ROI 校准图
-              </button>
-
-              <button
-                type="button"
-                onClick={() => onDispatch({ type: 'set_band', band: state.band === 'all' ? 'top' : 'all' })}
-                className="rounded-md border border-[#C8AA6E]/40 bg-[#C8AA6E]/15 px-3 py-1.5 font-semibold text-[#F0E6D2]"
-              >
-                胜率样本：{state.band === 'top' ? 'Top 5%' : '全分段 All'}
-              </button>
-
-              <button
-                type="button"
-                onClick={() =>
-                  onDispatch({
-                    type: 'update_board',
-                    patch: {
-                      isDead: !state.board.isDead,
-                      respawnTimer: !state.board.isDead ? 28 : 0,
-                    },
-                  })
-                }
-                className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 font-semibold transition ${
-                  state.board.isDead
-                    ? 'border-amber-400/70 bg-amber-500/20 text-amber-200'
-                    : 'border-white/15 bg-[#0E1524] text-slate-200 hover:border-amber-400/50'
-                }`}
-              >
-                <Clock className="h-3.5 w-3.5 text-amber-300" />
-                {state.board.isDead ? '结束灰屏模拟' : '模拟灰屏补装'}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setDraftOfferIds([]);
-                  onDispatch({ type: 'reset_match' });
-                }}
-                className="ml-auto inline-flex items-center gap-1.5 rounded-md border border-rose-500/40 bg-rose-500/10 px-3 py-1.5 font-semibold text-rose-200 hover:bg-rose-500/20"
-              >
-                <RotateCcw className="h-3.5 w-3.5" />
-                重置对局
-              </button>
-            </div>
-
-            {roiNotice && (
-              <div
-                className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs ${
-                  roiNotice.kind === 'ok'
-                    ? 'border-emerald-400/40 bg-emerald-500/10 text-emerald-200'
-                    : 'border-amber-400/40 bg-amber-500/10 text-amber-200'
-                }`}
-              >
-                <span className="truncate font-mono">{roiNotice.text}</span>
-                <button
-                  type="button"
-                  aria-label="关闭校准图提示"
-                  onClick={() => setRoiNotice(null)}
-                  className="shrink-0 rounded p-0.5 hover:bg-white/10"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            )}
-
-            {/* Live Hero Selector & Manual Offer Composer */}
-            <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-              {/* Searchable 173-Hero Selector */}
-              <section className="rounded-xl border border-white/10 bg-[#090D16] p-4 lg:col-span-5">
-                <div className="mb-2.5 flex items-center justify-between">
-                  <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#F0E6D2]">
-                    <Users className="h-4 w-4 text-[#0AC8B9]" />
-                    全英雄实时检索 ({catalog.heroes.length})
-                  </span>
-                  <span className="font-mono text-[11px] tabular-nums text-slate-400">
-                    当前：{plan.heroName} · WR {formatRatePct(plan.heroBaseWinRate)}
-                  </span>
-                </div>
-
-                <div className="mb-2.5 flex items-center gap-2 rounded-lg border border-white/15 bg-[#050810] px-2.5 py-1.5">
-                  <Search className="h-3.5 w-3.5 text-slate-400" />
-                  <input
-                    ref={heroSearchRef}
-                    type="text"
-                    aria-label="搜索英雄"
-                    value={heroQuery}
-                    onChange={(e) => setHeroQuery(e.target.value)}
-                    placeholder="按 / 快速搜索 173 位英雄中文名 / 称号 / 英文 slug..."
-                    className="w-full bg-transparent text-xs text-white outline-none placeholder:text-slate-500"
-                  />
-                  {heroQuery && (
-                    <button
-                      type="button"
-                      aria-label="清空英雄搜索"
-                      onClick={() => setHeroQuery('')}
-                      className="rounded p-0.5 text-slate-400 hover:bg-white/10 hover:text-white"
-                    >
-                      <X className="h-3.5 w-3.5" />
-                    </button>
-                  )}
-                </div>
-
-                <div className="grid max-h-44 grid-cols-2 gap-1.5 overflow-y-auto pr-1 sm:grid-cols-3">
-                  {filteredHeroes.map((h) => (
-                    <button
-                      key={h.id}
-                      type="button"
-                      onClick={() => onDispatch({ type: 'select_hero', heroId: h.id })}
-                      className={`flex items-center gap-2 rounded-md border px-2 py-1.5 text-left text-xs transition ${
-                        h.id === state.heroId
-                          ? 'border-[#0AC8B9] bg-[#0AC8B9]/20 text-white'
-                          : 'border-white/5 bg-[#0E1524] text-slate-200 hover:border-[#C8AA6E]/40'
-                      }`}
-                    >
-                      <GameAvatar src={h.iconUrl} name={h.name} size="xs" />
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-1">
-                          <span className="truncate font-semibold">{h.name}</span>
-                          {(h.tier === 1 || h.tier === 2) && (
-                            <span
-                              className={`shrink-0 rounded px-1 py-0 text-xs font-bold ${
-                                h.tier === 1
-                                  ? 'bg-amber-500/20 text-amber-300'
-                                  : 'bg-sky-500/20 text-sky-300'
-                              }`}
-                            >
-                              T{h.tier}
-                            </span>
-                          )}
-                        </div>
-                        <div className="font-mono text-xs tabular-nums text-slate-300">
-                          {formatRatePct(h.winRate)}
-                        </div>
-                      </div>
-                    </button>
-                  ))}
-                </div>
-              </section>
-
-              {/* Manual Card Offer & Owned Augment Editor */}
-              <section className="rounded-xl border border-white/10 bg-[#090D16] p-4 lg:col-span-7">
-                <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#F0E6D2]">
-                    <Wand2 className="h-4 w-4 text-[#C8AA6E]" />
-                    手动发牌 & 已有海克斯编辑 ({catalog.augments.length} 库)
-                  </span>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => dealRandom(3, false)}
-                      className="rounded border border-[#0AC8B9]/40 bg-[#0AC8B9]/15 px-2 py-1 text-[11px] font-semibold text-[#8FF6ED] hover:bg-[#0AC8B9]/25"
-                    >
-                      随机 3 牌
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => dealRandom(4, false)}
-                      className="rounded border border-[#C8AA6E]/40 bg-[#C8AA6E]/15 px-2 py-1 text-[11px] font-semibold text-[#F0E6D2] hover:bg-[#C8AA6E]/25"
-                    >
-                      随机 4 牌
-                    </button>
-                    <button
-                      type="button"
-                      disabled={draftOfferIds.length === 0}
-                      onClick={() => commitDraftOffer(false)}
-                      className="inline-flex items-center gap-1 rounded border border-emerald-400/50 bg-emerald-500/20 px-2.5 py-1 text-[11px] font-semibold text-emerald-200 transition hover:bg-emerald-500/30 disabled:cursor-not-allowed disabled:opacity-40"
-                    >
-                      <Sparkles className="h-3 w-3" />
-                      发送已选 ({draftOfferIds.length}/4)
-                    </button>
+          {/* Clean Settings Popover */}
+          {settingsOpen && (
+            <div className="hx-frosted-shell absolute top-11 right-0 z-40 w-60 rounded-2xl p-3 text-xs">
+              {onSetUiScale && (
+                <div className="mb-3">
+                  <div className="mb-1.5 flex items-center gap-1 text-[11px] font-semibold text-slate-300">
+                    <Type className="h-3.5 w-3.5 text-[#0ED3C5]" />
+                    界面字号
                   </div>
-                </div>
-
-                <div className="mb-2.5 flex flex-wrap items-center gap-2">
-                  <div className="flex min-w-[180px] flex-1 items-center gap-2 rounded-lg border border-white/15 bg-[#050810] px-2.5 py-1.5">
-                    <Search className="h-3.5 w-3.5 text-slate-400" />
-                    <input
-                      type="text"
-                      aria-label="搜索海克斯"
-                      value={augQuery}
-                      onChange={(e) => setAugQuery(e.target.value)}
-                      placeholder="搜索海克斯名称加入发牌草稿，或点 + 直接补录..."
-                      className="w-full bg-transparent text-xs text-white outline-none placeholder:text-slate-500"
-                    />
-                    {augQuery && (
+                  <div className="grid grid-cols-3 gap-1">
+                    {UI_SCALE_OPTIONS.map((opt) => (
                       <button
+                        key={opt.id}
                         type="button"
-                        aria-label="清空海克斯搜索"
-                        onClick={() => setAugQuery('')}
-                        className="rounded p-0.5 text-slate-400 hover:bg-white/10 hover:text-white"
-                      >
-                        <X className="h-3.5 w-3.5" />
-                      </button>
-                    )}
-                  </div>
-                  <div className="inline-flex rounded-md border border-white/10 bg-[#050810] p-0.5 text-[11px]">
-                    {(['all', 'prismatic', 'gold', 'silver'] as const).map((r) => (
-                      <button
-                        key={r}
-                        type="button"
-                        onClick={() => setAugRarity(r)}
-                        className={`rounded px-2 py-1 font-semibold transition ${
-                          augRarity === r
-                            ? 'bg-[#C8AA6E]/25 text-[#F0E6D2]'
-                            : 'text-slate-400 hover:text-white'
+                        onClick={() => onSetUiScale(opt.id)}
+                        className={`rounded-lg border py-1 text-[11px] font-bold transition ${
+                          uiScale === opt.id
+                            ? 'border-[#0ED3C5]/60 bg-[#0ED3C5]/20 text-[#9DF7F0]'
+                            : 'border-white/10 bg-white/[0.05] text-slate-300 hover:text-white'
                         }`}
                       >
-                        {r === 'all' ? '全部' : r === 'prismatic' ? '棱彩' : r === 'gold' ? '黄金' : '白银'}
+                        {opt.label}
                       </button>
                     ))}
                   </div>
                 </div>
+              )}
 
-                {draftOfferIds.length > 0 && (
-                  <div className="mb-2 flex flex-wrap items-center gap-1.5 rounded-lg border border-[#0AC8B9]/30 bg-[#050810] px-2.5 py-1.5 text-[11px]">
-                    <span className="text-slate-400">待发牌草稿：</span>
-                    {draftOfferIds.map((id) => {
-                      const aug = augById.get(id);
-                      if (!aug) return null;
-                      return (
-                        <AugmentBadge
-                          key={id}
-                          name={aug.name}
-                          rarity={aug.rarity}
-                          removable
-                          onRemove={() => toggleDraftAugment(id)}
-                        />
-                      );
-                    })}
+              <div className="flex flex-col gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onDispatch({ type: 'trigger_rescan' });
+                    setSettingsOpen(false);
+                  }}
+                  className="inline-flex items-center gap-2 rounded-xl border border-[#0ED3C5]/35 bg-[#0ED3C5]/15 px-3 py-1.5 font-semibold text-[#9DF7F0] transition hover:bg-[#0ED3C5]/25"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  立即重扫选牌
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onDispatch({ type: 'reset_match' });
+                    setSettingsOpen(false);
+                  }}
+                  className="inline-flex items-center gap-2 rounded-xl border border-rose-400/35 bg-rose-500/15 px-3 py-1.5 font-semibold text-rose-200 transition hover:bg-rose-500/25"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  重置对局
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      </header>
+
+      {/* Context-Driven Main Body */}
+      <main className="mx-auto max-w-6xl p-4">
+        {/* ================= MODE A: 选人备战席胜率雷达 ================= */}
+        {champSelect?.active ? (
+          <section data-testid="console-champ-select-radar" className="flex flex-col gap-4">
+            <div className="hx-frosted-shell rounded-2xl p-4">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Radar className="h-5 w-5 text-[#0ED3C5]" />
+                  <h2 className="text-base font-extrabold text-[#F3EFE6]">选人备战席胜率雷达</h2>
+                </div>
+                <span className="hx-frosted-pill inline-flex items-center gap-1 border-[#0ED3C5]/45 bg-[#0ED3C5]/15 px-3 py-1 font-mono text-xs font-bold tabular-nums text-[#9DF7F0]">
+                  <Clock className="h-3.5 w-3.5" />
+                  倒计时 {Math.max(0, Math.ceil(champSelect.timeLeftSec))}s
+                </span>
+              </div>
+
+              {/* Luminous Swap Recommendation Banner */}
+              <div
+                className={`mb-4 rounded-xl border px-3.5 py-2.5 text-sm font-bold ${
+                  champSelect.bestSwapHeroId
+                    ? 'border-emerald-400/55 bg-gradient-to-r from-emerald-500/25 via-[#0ED3C5]/15 to-amber-500/15 text-emerald-100'
+                    : 'border-white/15 bg-white/[0.06] text-slate-200'
+                }`}
+              >
+                {champSelect.swapAdvice ||
+                  (champSelect.bestSwapHeroId
+                    ? '推荐秒抢备战席高胜率英雄'
+                    : '当前手牌最优 · 稳住主力')}
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+                {/* Current Hero Card */}
+                {champSelect.currentHero && (
+                  <div className="hx-frosted-card p-4 lg:col-span-5">
+                    <div className="mb-3 flex items-center gap-3">
+                      <GameAvatar
+                        src={champSelect.currentHero.iconUrl}
+                        name={champSelect.currentHero.name}
+                        size="md"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2">
+                          <span className="truncate text-base font-extrabold text-white">
+                            {champSelect.currentHero.name}
+                          </span>
+                          <span className="rounded-md bg-amber-500/25 px-1.5 py-0.5 font-mono text-[11px] font-bold text-amber-200">
+                            T{champSelect.currentHero.tier}
+                          </span>
+                        </div>
+                        <div className="mt-0.5 font-mono text-xs text-[#9DF7F0]">
+                          Mayhem 胜率 {formatRatePct(champSelect.currentHero.winRate)}
+                        </div>
+                      </div>
+                    </div>
+
+                    {topTrack && (
+                      <div className="mb-3 rounded-xl border border-[#0ED3C5]/30 bg-[#0ED3C5]/10 px-3 py-2 text-xs">
+                        <div className="font-bold text-[#9DF7F0]">#1 推荐流派：{topTrack.name}</div>
+                        <div className="mt-0.5 text-slate-300">{topTrack.liveReason}</div>
+                      </div>
+                    )}
+
+                    {(starterItems.length > 0 || bootsItems.length > 0) && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {starterItems.map((item) => (
+                          <span
+                            key={item.id}
+                            className="inline-flex items-center gap-1 rounded-lg border border-white/15 bg-white/[0.06] px-2 py-1 text-xs"
+                          >
+                            <img
+                              src={item.iconUrl}
+                              alt={item.name}
+                              className="h-4 w-4 rounded object-cover"
+                            />
+                            <span>{item.name}</span>
+                          </span>
+                        ))}
+                        {bootsItems.slice(0, 1).map((boot) => (
+                          <span
+                            key={boot.id}
+                            className="inline-flex items-center gap-1 rounded-lg border border-[#F0D598]/35 bg-[#F0D598]/15 px-2 py-1 text-xs text-[#F0D598]"
+                          >
+                            <img
+                              src={boot.iconUrl}
+                              alt={boot.name}
+                              className="h-4 w-4 rounded object-cover"
+                            />
+                            <span>{boot.name}</span>
+                          </span>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 )}
 
-                <div className="flex max-h-28 flex-wrap gap-1.5 overflow-y-auto pr-1">
-                  {filteredAugments.map((aug) => {
-                    const selected = draftOfferIds.includes(aug.id);
+                {/* Bench Heroes Sorted Grid */}
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:col-span-7">
+                  {sortedBenchHeroes.map((hero) => {
+                    const isBest = champSelect.bestSwapHeroId === hero.heroId;
                     return (
-                      <div
-                        key={aug.id}
-                        className={`hx-aug-tooltip-wrap inline-flex items-center rounded-md border text-[11px] transition ${
-                          selected
-                            ? 'border-[#0AC8B9] bg-[#0AC8B9]/20 text-white'
-                            : 'border-white/10 bg-[#0E1524] text-slate-200 hover:border-[#C8AA6E]/45'
+                      <button
+                        key={hero.heroId}
+                        type="button"
+                        onClick={() => onDispatch({ type: 'select_hero', heroId: hero.heroId })}
+                        className={`hx-frosted-card flex items-center justify-between gap-3 p-3 text-left ${
+                          isBest ? 'border-emerald-400/65 bg-emerald-500/15' : ''
                         }`}
                       >
-                        <button
-                          type="button"
-                          onClick={() => toggleDraftAugment(aug.id)}
-                          className="inline-flex items-center gap-1.5 px-2 py-1 font-medium"
-                          title={aug.desc || '加入/移出 3~4 牌候选草稿'}
-                        >
-                          {aug.iconUrl ? (
-                            <img
-                              src={aug.iconUrl}
-                              alt={aug.name}
-                              loading="lazy"
-                              className="h-4 w-4 rounded object-cover"
-                            />
-                          ) : (
-                            <Gem className="h-3.5 w-3.5 text-[#0AC8B9]" />
-                          )}
-                          <span>{aug.name}</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onDispatch({ type: 'lock_augment', augmentId: aug.id })}
-                          className="border-l border-white/10 px-1.5 py-1 text-[#0AC8B9] hover:bg-[#0AC8B9]/20"
-                          title="直接补录为已拥有海克斯"
-                        >
-                          <Plus className="h-3 w-3" />
-                        </button>
-                        {aug.desc && (
-                          <div className="hx-aug-tooltip" role="tooltip">
-                            <div className="mb-0.5 font-bold text-[#9DF7F0]">{aug.name}</div>
-                            <div>{aug.desc}</div>
+                        <div className="flex min-w-0 items-center gap-2.5">
+                          <GameAvatar src={hero.iconUrl} name={hero.name} size="sm" />
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <span className="truncate text-sm font-bold text-white">
+                                {hero.name}
+                              </span>
+                              <span className="rounded bg-white/10 px-1 py-0 font-mono text-[10px] font-bold text-amber-200">
+                                T{hero.tier}
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-slate-300">{hero.title}</div>
                           </div>
-                        )}
-                      </div>
+                        </div>
+                        <div className="shrink-0 text-right font-mono tabular-nums">
+                          <div className="text-sm font-extrabold text-white">
+                            {formatRatePct(hero.winRate)}
+                          </div>
+                          <div
+                            className={`text-xs font-bold ${
+                              hero.deltaVsCurrent >= 0 ? 'text-emerald-300' : 'text-rose-300'
+                            }`}
+                          >
+                            {formatSignedRatePct(hero.deltaVsCurrent)}
+                          </div>
+                        </div>
+                      </button>
                     );
                   })}
                 </div>
-              </section>
+              </div>
             </div>
+          </section>
+        ) : state.hasLiveMatch ? (
+          /* ================= MODE B: 局内实时总览 ================= */
+          <section
+            data-testid="console-live-dashboard"
+            className="grid grid-cols-1 gap-4 lg:grid-cols-12"
+          >
+            {/* Left Card: Current Hero + Live Build */}
+            <div className="hx-frosted-shell flex flex-col gap-4 rounded-2xl p-4 lg:col-span-7">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <GameAvatar src={plan.heroIconUrl} name={plan.heroName} size="md" />
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <h2 className="text-lg font-extrabold text-white">{plan.heroName}</h2>
+                      {plan.buildPhaseLabel && (
+                        <span className="hx-frosted-pill border-[#0ED3C5]/40 bg-[#0ED3C5]/15 px-2.5 py-0.5 text-xs font-bold text-[#9DF7F0]">
+                          {plan.buildPhaseLabel}
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-0.5 text-xs text-slate-300">
+                      胜率 {formatRatePct(plan.heroBaseWinRate)} · 加点 {plan.skillOrder}
+                    </div>
+                  </div>
+                </div>
+                <div className="hx-frosted-pill inline-flex items-center gap-1.5 border-amber-400/40 bg-amber-500/15 px-3 py-1 font-mono text-sm font-extrabold text-[#F0D598]">
+                  <Coins className="h-4 w-4" />
+                  {goldInt}G
+                </div>
+              </div>
 
-            {/* Live Plan Mirror */}
-            <div className="flex flex-col items-start gap-4 lg:flex-row">
-              <div className="min-w-0 flex-1 rounded-xl border border-white/10 bg-[#090D16] p-4">
-                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                  <h2 className="text-base font-bold text-[#F0E6D2]">当前战术方案实时镜像</h2>
-                  <span className="text-xs text-slate-300">
-                    全鼠标点击交互：点选海克斯卡 · 右侧一键切流派 · 点选敌方近战数 · 点击装备标记已出
+              {/* Core 3 Items */}
+              <div>
+                <div className="mb-2 flex items-center justify-between text-xs font-bold text-slate-200">
+                  <span className="inline-flex items-center gap-1.5">
+                    <Swords className="h-3.5 w-3.5 text-[#F0D598]" />
+                    核心三件套
+                  </span>
+                  <span className="font-mono text-[#F0D598]">
+                    {plan.shoppingPlan.remainingGoldToFinish === 0
+                      ? '金币已够直出成装'
+                      : `距下件还差 ${plan.shoppingPlan.remainingGoldToFinish}G`}
                   </span>
                 </div>
-                <CardsHud
-                  plan={plan}
-                  overlayInteractive={ui.overlayInteractive}
-                  onLockCard={(augmentId) => onDispatch({ type: 'lock_augment', augmentId })}
-                  onToggleInteractive={() => onDispatch({ type: 'set_overlay_interactive' })}
-                  onRescan={() => onDispatch({ type: 'trigger_rescan' })}
-                  onDismissOffer={() => onDispatch({ type: 'dismiss_offer' })}
-                  onSimulateDeal={() => dealRandom(3, false)}
-                />
+                <div className="grid grid-cols-3 gap-2.5">
+                  {plan.coreItems.slice(0, 3).map((item, idx) => (
+                    <div
+                      key={item.id}
+                      className="hx-frosted-card flex flex-col items-center gap-1.5 p-3 text-center"
+                    >
+                      <span className="text-[10px] font-bold text-slate-300">核心 #{idx + 1}</span>
+                      <img
+                        src={item.iconUrl}
+                        alt={item.name}
+                        className="h-11 w-11 rounded-xl border border-white/15 object-cover shadow"
+                      />
+                      <span className="line-clamp-1 text-xs font-bold text-white">{item.name}</span>
+                      <span className="font-mono text-[11px] font-bold text-[#F0D598]">
+                        {item.gold}G
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
 
-                {((plan.starterBuilds?.[0]?.length ?? 0) > 0 || (plan.recommendedBoots?.length ?? 0) > 0) && (
-                  <div className="mt-4 grid grid-cols-1 gap-3 border-t border-white/10 pt-3 sm:grid-cols-2">
-                    {(plan.starterBuilds?.[0]?.length ?? 0) > 0 && (
-                      <div className="rounded-xl border border-white/[0.08] bg-[#050810] p-3">
-                        <div className="mb-1.5 text-xs font-bold text-[#9DF7F0]">海斗出门装</div>
-                        <div className="flex flex-wrap gap-1.5">
-                          {plan.starterBuilds![0]!.map((item) => (
-                            <span
-                              key={item.id}
-                              className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-[#0E1524] px-2 py-1 text-xs text-slate-200"
-                            >
-                              <img src={item.iconUrl} alt={item.name} className="h-4 w-4 rounded object-cover" />
-                              <span>{item.name}</span>
-                              <span className="font-mono text-[10px] text-[#F0D598]">{item.gold}G</span>
-                            </span>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-                    {(plan.recommendedBoots?.length ?? 0) > 0 && (
-                      <div className="rounded-xl border border-white/[0.08] bg-[#050810] p-3">
-                        <div className="mb-1.5 inline-flex items-center gap-1 text-xs font-bold text-[#F0D598]">
-                          <Footprints className="h-3.5 w-3.5 text-[#0AC8B9]" />
-                          本命鞋推荐
-                        </div>
-                        <div className="flex flex-wrap gap-1.5">
-                          {plan.recommendedBoots!.slice(0, 2).map((boot) => (
-                            <span
-                              key={boot.id}
-                              className="inline-flex items-center gap-1.5 rounded-lg border border-[#F0D598]/25 bg-[#F0D598]/10 px-2 py-1 text-xs text-[#F3EFE6]"
-                            >
-                              <img src={boot.iconUrl} alt={boot.name} className="h-4 w-4 rounded object-cover" />
-                              <span>{boot.name}</span>
-                              <span className="font-mono text-[10px] text-[#F0D598]">{boot.gold}G</span>
-                            </span>
-                          ))}
-                        </div>
-                      </div>
-                    )}
+              {/* Starter & Boots + Flex Items */}
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                {(starterItems.length > 0 || bootsItems.length > 0) && (
+                  <div className="hx-frosted-card p-3">
+                    <div className="mb-1.5 inline-flex items-center gap-1 text-xs font-bold text-[#9DF7F0]">
+                      <Footprints className="h-3.5 w-3.5" />
+                      出门装 & 本命鞋
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {[...starterItems, ...bootsItems.slice(0, 1)].map((item) => (
+                        <span
+                          key={item.id}
+                          className="inline-flex items-center gap-1 rounded-lg border border-white/12 bg-white/[0.05] px-2 py-1 text-xs"
+                        >
+                          <img
+                            src={item.iconUrl}
+                            alt={item.name}
+                            className="h-4 w-4 rounded object-cover"
+                          />
+                          <span>{item.name}</span>
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {plan.flexItems.length > 0 && (
+                  <div className="hx-frosted-card p-3">
+                    <div className="mb-1.5 text-xs font-bold text-slate-200">备选变阵装</div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {plan.flexItems.slice(0, 4).map((item) => (
+                        <span
+                          key={item.id}
+                          className="inline-flex items-center gap-1 rounded-lg border border-white/12 bg-white/[0.05] px-2 py-1 text-xs"
+                        >
+                          <img
+                            src={item.iconUrl}
+                            alt={item.name}
+                            className="h-4 w-4 rounded object-cover"
+                          />
+                          <span>{item.name}</span>
+                        </span>
+                      ))}
+                    </div>
                   </div>
                 )}
               </div>
+            </div>
 
-              <div className="w-full shrink-0 lg:w-[396px]">
-                <TacticsDrawer
-                  projection={projection}
-                  catalog={catalog}
-                  collapsed={!ui.showDrawer}
-                  onToggleCollapse={() => onDispatch({ type: 'toggle_drawer' })}
-                  onSelectHero={(heroId) => onDispatch({ type: 'select_hero', heroId })}
-                  onSetBand={(band) => onDispatch({ type: 'set_band', band })}
-                  onSelectTrack={(trackId) => onDispatch({ type: 'select_track', trackId })}
-                  onLockAugment={(augmentId) => onDispatch({ type: 'lock_augment', augmentId })}
-                  onRemoveAugment={(augmentId) => onDispatch({ type: 'remove_augment', augmentId })}
-                  onReplaceLastAugment={(augmentId) => onDispatch({ type: 'replace_last_augment', augmentId })}
-                  onToggleOwnedItem={(itemId) => onDispatch({ type: 'toggle_owned_item', itemId })}
-                  onSetEnemyMeleeCount={(count) => onDispatch({ type: 'set_enemy_melee_count', count })}
-                  onToggleThreatTag={(tag) => onDispatch({ type: 'toggle_threat_tag', tag })}
-                  onToggleInteractive={() => onDispatch({ type: 'set_overlay_interactive' })}
-                  uiScale={uiScale}
-                  onCycleUiScale={onCycleUiScale}
-                />
+            {/* Right Card: Active Track + S1-S4 Owned Augments */}
+            <div className="hx-frosted-shell flex flex-col gap-4 rounded-2xl p-4 lg:col-span-5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-sm font-extrabold text-[#9DF7F0]">
+                  <Sparkles className="h-4 w-4 text-[#0ED3C5]" />
+                  {topTrack ? topTrack.name : '智能最优流派'}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setAugPickerOpen((v) => !v)}
+                  className="hx-frosted-pill inline-flex items-center gap-1 border-[#0ED3C5]/45 bg-[#0ED3C5]/15 px-2.5 py-1 text-xs font-bold text-[#9DF7F0] transition hover:bg-[#0ED3C5]/25"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  补录海克斯
+                </button>
+              </div>
+
+              {augPickerOpen && (
+                <div className="hx-frosted-card p-2.5">
+                  <input
+                    type="text"
+                    value={augQuery}
+                    onChange={(e) => setAugQuery(e.target.value)}
+                    placeholder="输入中文名如 高压锅 / 虚幻武器..."
+                    className="mb-2 w-full rounded-lg border border-white/15 bg-black/30 px-2.5 py-1.5 text-xs text-white outline-none placeholder:text-slate-400"
+                    autoFocus
+                  />
+                  <div className="flex max-h-32 flex-wrap gap-1.5 overflow-y-auto">
+                    {filteredAugments.map((a) => (
+                      <button
+                        key={a.id}
+                        type="button"
+                        onClick={() => {
+                          onDispatch({ type: 'lock_augment', augmentId: a.id });
+                          setAugPickerOpen(false);
+                          setAugQuery('');
+                        }}
+                        className="rounded-lg border border-white/15 bg-white/[0.06] px-2 py-1 text-xs font-semibold text-slate-100 hover:border-[#0ED3C5]/60"
+                      >
+                        + {a.name}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="flex flex-col gap-2">
+                <div className="text-xs font-bold text-slate-300">
+                  已持有海克斯 (S1-S{Math.max(6, state.stage)} · {state.ownedAugments.length})
+                </div>
+                {state.ownedAugments.length > 0 ? (
+                  state.ownedAugments.map((aug) => (
+                    <div
+                      key={aug.id}
+                      className="hx-frosted-card flex items-start justify-between gap-2.5 p-2.5"
+                    >
+                      <div className="flex min-w-0 items-start gap-2.5">
+                        <AugmentIcon src={aug.iconUrl} name={aug.name} rarity={aug.rarity} />
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold text-white">{aug.name}</div>
+                          {aug.desc && (
+                            <p className="mt-0.5 text-[11px] leading-snug text-slate-300">
+                              {aug.desc}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onDispatch({ type: 'remove_augment', augmentId: aug.id })}
+                        aria-label={`移除 ${aug.name}`}
+                        className="shrink-0 rounded-md p-1 text-slate-400 hover:bg-rose-500/20 hover:text-rose-200"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  ))
+                ) : (
+                  <div className="hx-frosted-card p-3 text-xs text-slate-300">
+                    尚未锁定海克斯，选牌识别后将自动同步，或点右上角「+ 补录海克斯」手动添加。
+                  </div>
+                )}
               </div>
             </div>
-          </div>
-        )}
+          </section>
+        ) : (
+          /* ================= MODE C: 清爽备战速查态 ================= */
+          <section data-testid="console-idle-lookup" className="flex flex-col gap-4">
+            {/* Airy Frosted Hero Search Bar + Quick Hero Avatar Pills */}
+            <div className="hx-frosted-shell rounded-2xl p-4">
+              <div className="mb-3 flex items-center gap-2.5 rounded-xl border border-white/15 bg-black/25 px-3.5 py-2.5">
+                <Search className="h-4 w-4 shrink-0 text-[#9DF7F0]" />
+                <input
+                  ref={heroSearchRef}
+                  type="text"
+                  aria-label="搜索英雄"
+                  value={heroQuery}
+                  onChange={(e) => setHeroQuery(e.target.value)}
+                  placeholder="输入英雄名/称号，提前速览海克斯大乱斗 T1 流派与出装..."
+                  className="w-full bg-transparent text-sm text-white outline-none placeholder:text-slate-400"
+                />
+                {heroQuery && (
+                  <button
+                    type="button"
+                    aria-label="清空英雄搜索"
+                    onClick={() => setHeroQuery('')}
+                    className="rounded-md p-1 text-slate-400 hover:bg-white/10 hover:text-white"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
 
-        {activeTab === 'lab' && (
-          <BattlegroundsWorkbench
-            projection={projection}
-            catalog={catalog}
-            onDispatch={onDispatch}
-          />
-        )}
+              <div className="flex flex-wrap gap-2">
+                {filteredHeroes.map((h) => {
+                  const selected = h.id === state.heroId;
+                  return (
+                    <button
+                      key={h.id}
+                      type="button"
+                      onClick={() => onDispatch({ type: 'select_hero', heroId: h.id })}
+                      className={`hx-frosted-pill inline-flex items-center gap-1.5 py-1 pr-3 pl-1.5 text-xs font-semibold transition ${
+                        selected
+                          ? 'border-[#0ED3C5]/65 bg-[#0ED3C5]/20 text-white'
+                          : 'text-slate-200 hover:border-white/30 hover:bg-white/12'
+                      }`}
+                    >
+                      <GameAvatar src={h.iconUrl} name={h.name} size="xs" rounded="full" />
+                      <span>{h.name}</span>
+                      <span className="font-mono text-[10px] text-[#9DF7F0]">
+                        {formatRatePct(h.winRate)}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
 
-        {activeTab === 'inspector' && (
-          <OverlayInspector
-            projection={projection}
-            catalog={catalog}
-            onDispatch={onDispatch}
-          />
+            {/* Clean 2-Column Frosted Showcase */}
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+              {/* Left: #1 Track, Starter & Boots, Core 3 + Flex */}
+              <div className="hx-frosted-shell flex flex-col gap-4 rounded-2xl p-4 lg:col-span-7">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-3">
+                    <GameAvatar src={plan.heroIconUrl} name={plan.heroName} size="md" />
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <h2 className="text-lg font-extrabold text-white">{plan.heroName}</h2>
+                        {topTrack && (
+                          <span className="hx-frosted-pill border-[#0ED3C5]/40 bg-[#0ED3C5]/15 px-2.5 py-0.5 text-xs font-bold text-[#9DF7F0]">
+                            #1 {topTrack.name}
+                          </span>
+                        )}
+                      </div>
+                      <p className="mt-0.5 text-xs text-slate-300">
+                        Mayhem 胜率 {formatRatePct(plan.heroBaseWinRate)} · 加点 {plan.skillOrder}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Core 3 Items */}
+                <div className="grid grid-cols-3 gap-2.5">
+                  {plan.coreItems.slice(0, 3).map((item, idx) => (
+                    <div
+                      key={item.id}
+                      className="hx-frosted-card flex flex-col items-center gap-1.5 p-3 text-center"
+                    >
+                      <span className="text-[10px] font-bold text-slate-300">核心 #{idx + 1}</span>
+                      <img
+                        src={item.iconUrl}
+                        alt={item.name}
+                        className="h-11 w-11 rounded-xl border border-white/15 object-cover shadow"
+                      />
+                      <span className="line-clamp-1 text-xs font-bold text-white">{item.name}</span>
+                      <span className="font-mono text-[11px] font-bold text-[#F0D598]">
+                        {item.gold}G
+                      </span>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Starter & Boots + Flex */}
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  {(starterItems.length > 0 || bootsItems.length > 0) && (
+                    <div className="hx-frosted-card p-3">
+                      <div className="mb-1.5 inline-flex items-center gap-1 text-xs font-bold text-[#9DF7F0]">
+                        <Footprints className="h-3.5 w-3.5" />
+                        出门装 & 本命鞋
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {[...starterItems, ...bootsItems.slice(0, 1)].map((item) => (
+                          <span
+                            key={item.id}
+                            className="inline-flex items-center gap-1 rounded-lg border border-white/12 bg-white/[0.05] px-2 py-1 text-xs"
+                          >
+                            <img
+                              src={item.iconUrl}
+                              alt={item.name}
+                              className="h-4 w-4 rounded object-cover"
+                            />
+                            <span>{item.name}</span>
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {plan.flexItems.length > 0 && (
+                    <div className="hx-frosted-card p-3">
+                      <div className="mb-1.5 text-xs font-bold text-slate-200">备选变阵装</div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {plan.flexItems.slice(0, 4).map((item) => (
+                          <span
+                            key={item.id}
+                            className="inline-flex items-center gap-1 rounded-lg border border-white/12 bg-white/[0.05] px-2 py-1 text-xs"
+                          >
+                            <img
+                              src={item.iconUrl}
+                              alt={item.name}
+                              className="h-4 w-4 rounded object-cover"
+                            />
+                            <span>{item.name}</span>
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Right: Top 5 Target Augments */}
+              <div className="hx-frosted-shell flex flex-col gap-3 rounded-2xl p-4 lg:col-span-5">
+                <div className="flex items-center gap-1.5 text-sm font-extrabold text-[#9DF7F0]">
+                  <Sparkles className="h-4 w-4 text-[#0ED3C5]" />
+                  Top 5 目标海克斯
+                </div>
+                <div className="flex flex-col gap-2">
+                  {targetAugs.map((aug) => (
+                    <div key={aug.id} className="hx-frosted-card flex items-start gap-2.5 p-2.5">
+                      <AugmentIcon src={aug.iconUrl} name={aug.name} rarity={aug.rarity} />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          <span className="truncate text-xs font-bold text-white">{aug.name}</span>
+                          {ownedAugmentIds.has(aug.id) && (
+                            <Check className="h-3.5 w-3.5 text-emerald-300" />
+                          )}
+                        </div>
+                        {aug.desc && (
+                          <p className="mt-0.5 line-clamp-2 text-[11px] leading-snug text-slate-300">
+                            {aug.desc}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </section>
         )}
       </main>
     </div>

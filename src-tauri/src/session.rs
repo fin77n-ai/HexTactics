@@ -374,6 +374,10 @@ pub struct SensorHealthView {
     pub vision_detail: String,
     pub live_client_status: String,
     pub live_client_detail: String,
+    #[serde(default)]
+    pub lcu_status: String,
+    #[serde(default)]
+    pub lcu_detail: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -442,6 +446,8 @@ impl TacticalSession {
                 vision_detail: "等待游戏画面".to_string(),
                 live_client_status: "idle".to_string(),
                 live_client_detail: "等待 2999 本地对局接口".to_string(),
+                lcu_status: "waiting".to_string(),
+                lcu_detail: "等待英雄联盟客户端".to_string(),
             },
             has_live_match: false,
             announced_opening: false,
@@ -497,6 +503,10 @@ impl TacticalSession {
             "liveclient" | "live_client" => {
                 self.sensors.live_client_status = status.to_string();
                 self.sensors.live_client_detail = detail.into();
+            }
+            "lcu" => {
+                self.sensors.lcu_status = status.to_string();
+                self.sensors.lcu_detail = detail.into();
             }
             _ => {}
         }
@@ -1261,7 +1271,7 @@ impl TacticalSession {
             selected_track_id: self.state.selected_track_id.clone(),
             board: BoardView {
                 game_time_seconds: self.state.board.game_time_seconds,
-                current_gold: self.state.board.current_gold,
+                current_gold: self.state.board.current_gold.max(0.0).floor(),
                 is_dead: self.state.board.is_dead,
                 respawn_timer: self.state.board.respawn_timer,
                 owned_items,

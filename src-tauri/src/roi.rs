@@ -184,9 +184,9 @@ pub const TACTICS_DRAWER_HEIGHT: f64 = 636.0;
 pub const TACTICS_CAPSULE_WIDTH: f64 = 236.0;
 pub const TACTICS_CAPSULE_HEIGHT: f64 = 48.0;
 
-/// Compute screen-space physical pixel bounds for the compact `cards-hud` top strip
-/// tightly wrapping the union of active 3-card or 4-card `hud_anchor` boxes above `card_box`.
-/// Zero-occlusion guarantee: `y + h <= card_box.y` across all resolutions & DPI scales.
+/// Compute screen-space physical pixel bounds for the compact `cards-hud` strip
+/// tightly wrapping the exact union of active 3-card or 4-card `hud_anchor` boxes
+/// below `card_box` and the `[ C ]` reroll buttons (avoiding WeGame top Poro banners).
 #[allow(clippy::too_many_arguments)]
 pub fn compute_cards_hud_physical_bounds(
     roi: &RoiConfig,
@@ -204,27 +204,23 @@ pub fn compute_cards_hud_physical_bounds(
         return None;
     }
 
-    let first = convert_norm_rect(&slots[0].hud_anchor, win_w, win_h);
-    let last = convert_norm_rect(&slots[slots.len() - 1].hud_anchor, win_w, win_h);
-    let card_top = convert_norm_rect(&slots[0].card_box, win_w, win_h);
+    let mut min_x = i32::MAX;
+    let mut min_y = i32::MAX;
+    let mut max_right = i32::MIN;
+    let mut max_bottom = i32::MIN;
+    for s in slots {
+        let r = convert_norm_rect(&s.hud_anchor, win_w, win_h);
+        min_x = min_x.min(r.x);
+        min_y = min_y.min(r.y);
+        max_right = max_right.max(r.x + r.w as i32);
+        max_bottom = max_bottom.max(r.y + r.h as i32);
+    }
 
-    let phys_left = win_origin_x + first.x;
-    let phys_top = win_origin_y + first.y;
-    let phys_right = win_origin_x + last.x + last.w as i32;
-    let phys_w = (phys_right - phys_left).max(240) as u32;
-
-    let union_h = slots
-        .iter()
-        .map(|s| {
-            let r = convert_norm_rect(&s.hud_anchor, win_w, win_h);
-            (r.y + r.h as i32 - first.y).max(1) as u32
-        })
-        .max()
-        .unwrap_or(first.h.max(1));
-
-    let max_non_occluding_h = (card_top.y - first.y).max(1) as u32;
+    let phys_left = win_origin_x + min_x;
+    let phys_top = win_origin_y + min_y;
+    let phys_w = (max_right - min_x).max(240) as u32;
+    let phys_h = (max_bottom - min_y).max(1) as u32;
     let _ = (target_scale_factor, has_reroll_banner);
-    let phys_h = union_h.min(max_non_occluding_h);
 
     Some(PixelRect {
         x: phys_left,
@@ -471,17 +467,17 @@ mod tests {
         assert_eq!(gate_21_9.w, 512);
         assert_eq!(gate_21_9.h, 65);
 
-        // 4K 150% DPI physical HUD anchor check: tightly wraps hud_anchor above card_box.y
+        // 4K 150% DPI physical HUD anchor check: tightly wraps hud_anchor below card_box bottom
         let hud_4k = compute_cards_hud_physical_bounds(&roi, 3, 0, 0, 3840, 2160, 1.5, false)
             .expect("3-card HUD bounds");
         let card_4k = convert_norm_rect(&roi.layouts["cards_3"][0].card_box, 3840, 2160);
-        assert!(hud_4k.y + hud_4k.h as i32 <= card_4k.y);
+        assert!(hud_4k.y >= card_4k.y + card_4k.h as i32);
         assert!(hud_4k.x > 750 && hud_4k.w > 1050);
 
         let hud_4k_reroll =
             compute_cards_hud_physical_bounds(&roi, 3, 0, 0, 3840, 2160, 1.5, true)
                 .expect("3-card HUD reroll bounds");
-        assert!(hud_4k_reroll.y + hud_4k_reroll.h as i32 <= card_4k.y);
+        assert!(hud_4k_reroll.y >= card_4k.y + card_4k.h as i32);
 
         // Multi-monitor physical placement preserves secondary monitor physical origin
         let hud_sec = compute_cards_hud_physical_bounds(
@@ -491,7 +487,7 @@ mod tests {
         let card_1080 = convert_norm_rect(&roi.layouts["cards_3"][0].card_box, 1920, 1080);
         assert!(hud_sec.x > 2560);
         assert!((62..=68).contains(&hud_sec.h));
-        assert!(hud_sec.y + hud_sec.h as i32 <= card_1080.y);
+        assert!(hud_sec.y >= card_1080.y + card_1080.h as i32);
 
         let drawer = compute_drawer_physical_bounds(&roi, 0, 0, 1920, 1080, 1.0);
         assert_eq!(drawer.w, TACTICS_DRAWER_WIDTH as u32);
@@ -552,12 +548,13 @@ mod tests {
                 let slots = &roi.layouts[key];
                 let hud = compute_cards_hud_physical_bounds(&roi, card_count, 0, 0, win_w, win_h, 1.0, false)
                     .expect("HUD bounds");
-                let card_top = convert_norm_rect(&slots[0].card_box, win_w, win_h).y;
+                let card_rect = convert_norm_rect(&slots[0].card_box, win_w, win_h);
+                let card_bottom = card_rect.y + card_rect.h as i32;
                 assert!(
-                    hud.y + hud.h as i32 <= card_top,
-                    "{win_w}x{win_h} {key}: HUD bottom {} overlaps card_box.y {}",
-                    hud.y + hud.h as i32,
-                    card_top
+                    hud.y >= card_bottom,
+                    "{win_w}x{win_h} {key}: HUD top {} overlaps card_box bottom {}",
+                    hud.y,
+                    card_bottom
                 );
                 if win_w == 1920 && win_h == 1080 {
                     assert!(

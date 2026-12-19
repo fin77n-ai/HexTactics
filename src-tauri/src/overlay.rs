@@ -3,7 +3,14 @@ use crate::roi::{
     PixelRect, RoiConfig,
 };
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, WebviewWindow};
+
+static CHAMP_SELECT_OVERLAY_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+pub fn set_champ_select_overlay_active(active: bool) {
+    CHAMP_SELECT_OVERLAY_ACTIVE.store(active, Ordering::Relaxed);
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -147,6 +154,68 @@ pub fn harden_overlay_window(win: &WebviewWindow) -> Result<isize, String> {
 pub fn harden_overlay_window(_win: &WebviewWindow) -> Result<isize, String> {
     Ok(0)
 }
+
+/// Apply Windows 11 native DWM Acrylic frosted glass and rounded corners:
+/// - `workbench`: dark mode (20) = 1, rounded corners (33) = 2, Acrylic backdrop (38) = 3.
+/// - `tactics-drawer` & `cards-hud`: rounded corners (33) = 2.
+#[cfg(target_os = "windows")]
+pub fn apply_frosted_glass_window_style(app: &AppHandle) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWINDOWATTRIBUTE};
+
+    const DWMWA_USE_IMMERSIVE_DARK_MODE_ATTR: DWMWINDOWATTRIBUTE = DWMWINDOWATTRIBUTE(20);
+    const DWMWA_WINDOW_CORNER_PREFERENCE_ATTR: DWMWINDOWATTRIBUTE = DWMWINDOWATTRIBUTE(33);
+    const DWMWA_SYSTEMBACKDROP_TYPE_ATTR: DWMWINDOWATTRIBUTE = DWMWINDOWATTRIBUTE(38);
+
+    if let Some(wb) = app.get_webview_window("workbench") {
+        if let Ok(raw_hwnd) = wb.hwnd() {
+            let hwnd = HWND(raw_hwnd.0);
+            let dark_mode: i32 = 1;
+            let corner_round: i32 = 2;
+            let acrylic_backdrop: i32 = 3;
+            unsafe {
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_USE_IMMERSIVE_DARK_MODE_ATTR,
+                    (&dark_mode as *const i32).cast(),
+                    std::mem::size_of::<i32>() as u32,
+                );
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_WINDOW_CORNER_PREFERENCE_ATTR,
+                    (&corner_round as *const i32).cast(),
+                    std::mem::size_of::<i32>() as u32,
+                );
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_SYSTEMBACKDROP_TYPE_ATTR,
+                    (&acrylic_backdrop as *const i32).cast(),
+                    std::mem::size_of::<i32>() as u32,
+                );
+            }
+        }
+    }
+
+    for label in ["tactics-drawer", "cards-hud"] {
+        if let Some(win) = app.get_webview_window(label) {
+            if let Ok(raw_hwnd) = win.hwnd() {
+                let hwnd = HWND(raw_hwnd.0);
+                let corner_round: i32 = 2;
+                unsafe {
+                    let _ = DwmSetWindowAttribute(
+                        hwnd,
+                        DWMWA_WINDOW_CORNER_PREFERENCE_ATTR,
+                        (&corner_round as *const i32).cast(),
+                        std::mem::size_of::<i32>() as u32,
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn apply_frosted_glass_window_style(_app: &AppHandle) {}
 
 /// Toggle overlay interactivity (`Ctrl+Alt+C`):
 /// - `interactive = false` (`ClickThrough`): sets `WS_EX_TRANSPARENT` so clicks pass straight through to League.
@@ -337,6 +406,41 @@ pub fn find_target_game_window() -> Option<WindowPhysBounds> {
     None
 }
 
+/// Probe whether a live League 3D game window (`RiotWindowClass` / `League of Legends (TM) Client`)
+/// or `HexTactics-CardTestBench` is currently open so vision scanning can start at 0:00 Stage 1
+/// even before port 2999 finishes booting.
+#[cfg(windows)]
+pub fn has_live_game_window() -> bool {
+    find_target_game_window().is_some()
+}
+
+#[cfg(not(windows))]
+pub fn has_live_game_window() -> bool {
+    false
+}
+
+/// Find the League of Legends LCU lobby window (`RCLIENT`) using pure user-mode `FindWindowW`
+/// so Champ Select recommendations float on the League Client when no 3D game window is open.
+#[cfg(windows)]
+pub fn find_lcu_lobby_window() -> Option<WindowPhysBounds> {
+    use windows::core::{w, PCWSTR};
+    use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
+
+    unsafe {
+        if let Ok(hwnd) = FindWindowW(w!("RCLIENT"), PCWSTR::null()) {
+            if !hwnd.0.is_null() {
+                return query_window_phys_bounds(hwnd);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(not(windows))]
+pub fn find_lcu_lobby_window() -> Option<WindowPhysBounds> {
+    None
+}
+
 /// Restore foreground focus to League of Legends immediately after an overlay click
 /// so right-click kiting & QWER hotkeys work with 0ms delay.
 #[cfg(windows)]
@@ -368,7 +472,13 @@ pub fn restore_game_focus() {}
 pub fn inspect_foreground_state(own_hwnds: &[isize]) -> (ForegroundTarget, Option<WindowPhysBounds>) {
     use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
-    let target = find_target_game_window();
+    let target = find_target_game_window().or_else(|| {
+        if CHAMP_SELECT_OVERLAY_ACTIVE.load(Ordering::Relaxed) {
+            find_lcu_lobby_window()
+        } else {
+            None
+        }
+    });
     let fg = unsafe { GetForegroundWindow() };
     let fg_val = fg.0 as isize;
 

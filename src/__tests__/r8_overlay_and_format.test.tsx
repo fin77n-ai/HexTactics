@@ -74,7 +74,8 @@ describe('R8 Overlay UX, WinRate Formatting & Auto-Collapse', () => {
     expect(drawerHtml).not.toContain('切换悬浮窗可点击 / 鼠标穿透');
     expect(drawerHtml).toContain('钉住');
     expect(drawerHtml).toContain('收起右侧面板');
-    expect(drawerHtml).toContain('选牌后自动收起中');
+    expect(drawerHtml).toContain('实时出装');
+    expect(drawerHtml).toContain('海克斯流派');
 
     const collapsedHtml = renderToStaticMarkup(
       <TacticsDrawer
@@ -112,6 +113,7 @@ describe('R8 Overlay UX, WinRate Formatting & Auto-Collapse', () => {
         projection={afterTrack}
         catalog={catalog}
         collapsed={false}
+        defaultTab="tracks"
         onToggleCollapse={vi.fn()}
         onTogglePin={vi.fn()}
         onSelectHero={vi.fn()}
@@ -124,9 +126,9 @@ describe('R8 Overlay UX, WinRate Formatting & Auto-Collapse', () => {
     );
 
     expect(html).toContain('智能最优 · 实时动态');
-    expect(html).toContain('已手动锁定此流派');
+    expect(html).toContain('已锁定');
     expect(html).toContain(secondTrack.name);
-    expect(html).toContain('当前 3 张候选海克斯评分已按');
+    expect(html).toContain('本轮候选 · 点击秒锁');
 
     // Unpinned: locking an augment auto-collapses showDrawer
     expect(afterTrack.ui.drawerPinned).toBe(false);
@@ -188,6 +190,7 @@ describe('R8 Overlay UX, WinRate Formatting & Auto-Collapse', () => {
         projection={ghostProjection}
         catalog={catalog}
         collapsed={false}
+        defaultTab="tracks"
         onToggleCollapse={vi.fn()}
         onSelectHero={vi.fn()}
         onSetBand={vi.fn()}
@@ -202,7 +205,7 @@ describe('R8 Overlay UX, WinRate Formatting & Auto-Collapse', () => {
     expect(html).toContain('海洋龙魂');
     expect(html).toContain('点击移除此海克斯');
     expect(html).toContain('✕');
-    expect(html).toContain('识别有误？点此一键改选本轮其它卡：');
+    expect(html).toContain('识别有误？一键改选：');
     expect(html).toContain('⇄ 虚幻武器');
     expect(html).toContain('⇄ 双重打击');
     expect(html).not.toContain('⇄ 海洋龙魂');
@@ -231,7 +234,25 @@ describe('R8 Overlay UX, WinRate Formatting & Auto-Collapse', () => {
     const onToggleCollapse = vi.fn();
     const onToggleThreatTag = vi.fn();
 
-    const html = renderToStaticMarkup(
+    const tracksHtml = renderToStaticMarkup(
+      <TacticsDrawer
+        projection={afterTrack}
+        catalog={catalog}
+        collapsed={false}
+        defaultTab="tracks"
+        onToggleCollapse={onToggleCollapse}
+        onTogglePin={vi.fn()}
+        onSelectHero={vi.fn()}
+        onSetBand={vi.fn()}
+        onSelectTrack={vi.fn()}
+        onLockAugment={vi.fn()}
+        onRemoveAugment={vi.fn()}
+        onToggleThreatTag={onToggleThreatTag}
+        compactOverlay
+      />,
+    );
+
+    const itemsHtml = renderToStaticMarkup(
       <TacticsDrawer
         projection={afterTrack}
         catalog={catalog}
@@ -248,12 +269,13 @@ describe('R8 Overlay UX, WinRate Formatting & Auto-Collapse', () => {
       />,
     );
 
-    expect(html).toContain('本流派必拿 / 联动海克斯');
-    for (const aug of secondTrack.targetAugments ?? []) {
-      expect(html).toContain(aug.name);
+    expect(tracksHtml).toContain('本流派目标海克斯');
+    for (const aug of (secondTrack.targetAugments ?? []).slice(0, 5)) {
+      expect(tracksHtml).toContain(aug.name);
     }
-    expect(html).toContain('巨肉叠钢');
-    expect(html).toContain('data-testid="threat-chip-tank_stack"');
+    expect(itemsHtml).toContain('破坦');
+    expect(itemsHtml).toContain('data-testid="threat-chip-tank_stack"');
+    expect(itemsHtml).toContain('data-testid="tactics-drawer-root"');
 
     // 2. Verify toggle_threat_tag dispatches & updates browserFallback state
     const afterThreatOn = fb.dispatch({ type: 'toggle_threat_tag', tag: 'tank_stack' });
@@ -266,7 +288,6 @@ describe('R8 Overlay UX, WinRate Formatting & Auto-Collapse', () => {
     // so verify via a minimal hook-capable check using react-dom/server + direct event handler contract
     expect(afterTrack.ui.drawerPinned).toBe(false);
     expect(afterTrack.ui.showDrawer).toBe(true);
-    expect(html).toContain('data-testid="tactics-drawer-root"');
 
     fb.dispose();
   });

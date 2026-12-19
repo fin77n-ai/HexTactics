@@ -464,6 +464,8 @@ function buildProjection(st: PreviewState): SessionProjection {
       visionDetail: '浏览器预览模式未连接屏幕 OCR（仅 Tauri 桌面端可用）',
       liveClientStatus: 'disconnected',
       liveClientDetail: '未检测到本地 127.0.0.1:2999 对局接口',
+      lcuStatus: 'disconnected',
+      lcuDetail: '浏览器预览模式未连接 LCU 客户端',
     },
     champSelect: null,
   };

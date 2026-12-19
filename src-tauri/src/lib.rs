@@ -507,6 +507,7 @@ pub fn run() {
             register_tactical_shortcuts(&handle);
 
             let _ = setup_tray(&handle, Arc::clone(&rt_setup));
+            crate::overlay::apply_frosted_glass_window_style(&handle);
 
             // Harden both compact overlay windows (WS_EX_NOACTIVATE + WDA_EXCLUDEFROMCAPTURE + click-through)
             let mut own_hwnds = Vec::new();
@@ -658,7 +659,14 @@ pub fn run() {
                                     );
                                     last_health = next_health;
                                 }
-                                std::thread::sleep(vision.recommended_poll_interval());
+                                let poll_interval = if crate::overlay::has_live_game_window() {
+                                    vision
+                                        .recommended_poll_interval()
+                                        .min(Duration::from_millis(300))
+                                } else {
+                                    vision.recommended_poll_interval()
+                                };
+                                std::thread::sleep(poll_interval);
                             }
                         }
                     })
@@ -727,6 +735,7 @@ pub fn run() {
                 let tx_lcu = event_tx.clone();
                 let stop_lcu = Arc::clone(&shutdown);
                 let rt_lcu = Arc::clone(&rt_setup);
+                let handle_lcu = handle.clone();
                 std::thread::Builder::new()
                     .name("hextactics-lcu".to_string())
                     .spawn(move || {
@@ -735,6 +744,7 @@ pub fn run() {
                             return;
                         };
                         let mut last_snap: Option<crate::lcu::ChampSelectRawSnapshot> = None;
+                        let mut last_lcu_health = (String::new(), String::new());
                         while !stop_lcu.load(Ordering::Relaxed) {
                             let in_live_match = rt_lcu
                                 .session
@@ -742,27 +752,56 @@ pub fn run() {
                                 .map(|s| s.has_live_match())
                                 .unwrap_or(false);
                             if !in_live_match {
-                                match poller.poll_champ_select() {
-                                    Ok(Some(snap)) => {
-                                        if last_snap.as_ref() != Some(&snap) {
-                                            let _ = tx_lcu.send(PresenterWake::Sensor(
-                                                GameEvent::ChampSelectUpdated(snap.clone()),
-                                            ));
-                                            last_snap = Some(snap);
-                                        }
-                                    }
-                                    Ok(None) => {
+                                let next_lcu_health = match poller.poll_state() {
+                                    crate::lcu::LcuPollState::Offline => {
+                                        crate::overlay::set_champ_select_overlay_active(false);
                                         if last_snap.is_some() {
                                             let _ = tx_lcu.send(PresenterWake::Sensor(
                                                 GameEvent::ChampSelectEnded,
                                             ));
                                             last_snap = None;
                                         }
+                                        ("waiting".to_string(), "等待英雄联盟客户端".to_string())
                                     }
-                                    Err(_) => {}
+                                    crate::lcu::LcuPollState::LobbyIdle => {
+                                        crate::overlay::set_champ_select_overlay_active(false);
+                                        if last_snap.is_some() {
+                                            let _ = tx_lcu.send(PresenterWake::Sensor(
+                                                GameEvent::ChampSelectEnded,
+                                            ));
+                                            last_snap = None;
+                                        }
+                                        (
+                                            "ok".to_string(),
+                                            "大厅已连接 · 选人自动激活".to_string(),
+                                        )
+                                    }
+                                    crate::lcu::LcuPollState::InChampSelect(snap) => {
+                                        crate::overlay::set_champ_select_overlay_active(true);
+                                        if last_snap.as_ref() != Some(&snap) {
+                                            let _ = tx_lcu.send(PresenterWake::Sensor(
+                                                GameEvent::ChampSelectUpdated(snap.clone()),
+                                            ));
+                                            last_snap = Some(snap);
+                                        }
+                                        ("ok".to_string(), "选人备战席雷达运行中".to_string())
+                                    }
+                                };
+                                if next_lcu_health != last_lcu_health {
+                                    report_sensor_health(
+                                        &handle_lcu,
+                                        &rt_lcu,
+                                        "lcu",
+                                        &next_lcu_health.0,
+                                        next_lcu_health.1.clone(),
+                                    );
+                                    last_lcu_health = next_lcu_health;
                                 }
-                            } else if last_snap.is_some() {
-                                last_snap = None;
+                            } else {
+                                crate::overlay::set_champ_select_overlay_active(false);
+                                if last_snap.is_some() {
+                                    last_snap = None;
+                                }
                             }
                             std::thread::sleep(Duration::from_millis(1300));
                         }

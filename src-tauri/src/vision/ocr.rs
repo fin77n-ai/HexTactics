@@ -108,6 +108,16 @@ fn is_cjk_lookalike(a: char, b: char) -> bool {
         ('己', '已'),
         ('玉', '王'),
         ('免', '兔'),
+        ('扳', '板'),
+        ('扳', '拔'),
+        ('兹', '慈'),
+        ('兹', '滋'),
+        ('夺', '奇'),
+        ('压', '庄'),
+        ('锅', '祸'),
+        ('拳', '卷'),
+        ('钢', '刚'),
+        ('魂', '魄'),
     ];
     PAIRS
         .iter()
@@ -217,7 +227,147 @@ pub fn is_stat_shard_banner_or_option(raw: &str) -> bool {
     STAT_SHARD_TOKENS.iter().any(|tok| cleaned.contains(tok))
 }
 
-pub(crate) fn match_augment(
+const RIOT_CATEGORY_TAGS: &[&str] = &[
+    "召唤师技能",
+    "伤害",
+    "功能",
+    "防御",
+    "治疗",
+    "护盾",
+    "控制",
+    "移动",
+    "自动",
+    "强化",
+    "棱彩",
+    "黄金",
+    "白银",
+];
+
+fn count_cjk_or_alnum(s: &str) -> usize {
+    s.chars()
+        .filter(|&c| ('\u{4E00}'..='\u{9FFF}').contains(&c) || c.is_ascii_alphanumeric())
+        .count()
+}
+
+fn has_viable_stripped_title(s: &str) -> bool {
+    let n = count_cjk_or_alnum(s);
+    n >= 2 || (n == 1 && s.contains('\u{FF01}'))
+}
+
+pub(crate) fn canonical_root(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if c.is_whitespace()
+            || matches!(
+                c,
+                '-' | '—'
+                    | '·'
+                    | '!'
+                    | '！'
+                    | ':'
+                    | '：'
+                    | ','
+                    | '，'
+                    | '('
+                    | ')'
+                    | '（'
+                    | '）'
+                    | '“'
+                    | '”'
+                    | '"'
+                    | '\''
+            )
+        {
+            continue;
+        }
+        out.push(c.to_ascii_uppercase());
+    }
+    out.replace("0K", "OK")
+}
+
+fn push_unique_candidate(out: &mut Vec<String>, cand: String) {
+    if !cand.is_empty() && !out.iter().any(|existing| existing == &cand) {
+        out.push(cand);
+    }
+}
+
+fn strip_trailing_category_tags(cleaned: &str) -> Option<String> {
+    let mut cur = cleaned.to_string();
+    let mut stripped_any = false;
+    loop {
+        let mut matched_tag = false;
+        for &tag in RIOT_CATEGORY_TAGS {
+            if let Some(prefix) = cur.strip_suffix(tag) {
+                if has_viable_stripped_title(prefix) {
+                    cur = prefix.to_string();
+                    stripped_any = true;
+                    matched_tag = true;
+                    break;
+                }
+            }
+        }
+        if !matched_tag {
+            break;
+        }
+    }
+    stripped_any.then_some(cur)
+}
+
+fn strip_whitespace_separated_tags(raw: &str) -> Option<String> {
+    let tokens: Vec<&str> = raw.split_whitespace().collect();
+    if tokens.len() <= 1 {
+        return None;
+    }
+    let kept: Vec<&str> = tokens
+        .into_iter()
+        .filter(|tok| {
+            let norm = clean_ocr_text(tok);
+            !RIOT_CATEGORY_TAGS.contains(&norm.as_str())
+        })
+        .collect();
+    if kept.is_empty() {
+        return None;
+    }
+    let joined = clean_ocr_text(&kept.join(""));
+    has_viable_stripped_title(&joined).then_some(joined)
+}
+
+/// Build ordered OCR candidate strings from raw text:
+/// 1. Full normalized text and first non-empty line (`\n` / `\r` split).
+/// 2. Sub-tag stripped candidates (whitespace-separated or trailing Riot card category pills)
+///    whenever stripping leaves >= 2 CJK/alphanumeric characters.
+pub(crate) fn extract_ocr_candidates(raw: &str) -> Vec<String> {
+    let mut candidates = Vec::new();
+    let full = clean_ocr_text(raw);
+    push_unique_candidate(&mut candidates, full.clone());
+
+    let first_line = raw
+        .split(['\n', '\r'])
+        .map(str::trim)
+        .find(|line| !line.is_empty());
+
+    if let Some(line) = first_line {
+        let line_clean = clean_ocr_text(line);
+        push_unique_candidate(&mut candidates, line_clean.clone());
+        if let Some(stripped_ws) = strip_whitespace_separated_tags(line) {
+            push_unique_candidate(&mut candidates, stripped_ws);
+        }
+        if let Some(stripped_suffix) = strip_trailing_category_tags(&line_clean) {
+            push_unique_candidate(&mut candidates, stripped_suffix);
+        }
+    }
+
+    if let Some(stripped_ws) = strip_whitespace_separated_tags(raw) {
+        push_unique_candidate(&mut candidates, stripped_ws);
+    }
+    if let Some(stripped_suffix) = strip_trailing_category_tags(&full) {
+        push_unique_candidate(&mut candidates, stripped_suffix);
+    }
+
+    candidates
+}
+
+fn match_augment_single(
     ocr_clean: &str,
     detected_tier: Option<AugmentRarity>,
     dict: &[AugmentDictEntry],
@@ -230,35 +380,66 @@ pub(crate) fn match_augment(
         return None;
     }
     let bang_ocr = ocr_clean.chars().filter(|c| *c == '\u{FF01}').count() as isize;
+    let ocr_canon = canonical_root(ocr_clean);
 
     let mut best: Option<(&AugmentDictEntry, f64)> = None;
     for entry in dict {
         if entry.name.ends_with("龙魂") && !ocr_clean.contains('龙') && !ocr_clean.contains('魂') {
             continue;
         }
+        let entry_canon = canonical_root(&entry.name);
+        let canon_dist = if !ocr_canon.is_empty() && !entry_canon.is_empty() {
+            weighted_char_edit_distance(&ocr_canon, &entry_canon)
+        } else {
+            f64::INFINITY
+        };
+        let exact_canon = canon_dist == 0.0;
+
         let entry_char_len = entry.name.chars().count();
         let overlap_chars = count_char_or_lookalike_overlap(ocr_clean, &entry.name);
-        if entry_char_len <= 4 && overlap_chars == 0 {
-            continue;
+        if !exact_canon {
+            if entry_char_len <= 4 && overlap_chars == 0 {
+                continue;
+            }
+            if entry_char_len >= 4
+                && (ocr_char_len < 2
+                    || ocr_char_len < entry_char_len.div_ceil(2)
+                    || overlap_chars < 2)
+            {
+                continue;
+            }
         }
-        if entry_char_len >= 4
-            && (ocr_char_len < 2 || ocr_char_len < entry_char_len.div_ceil(2) || overlap_chars < 2)
-        {
-            continue;
-        }
-        let dist = weighted_char_edit_distance(ocr_clean, &entry.name);
-        if entry_char_len >= 4 {
+        let raw_dist = weighted_char_edit_distance(ocr_clean, &entry.name);
+        let dist = raw_dist.min(canon_dist);
+        if !exact_canon && entry_char_len >= 4 {
             let max_dist = (entry_char_len as f64 * 0.34).clamp(1.5, 2.2);
             if dist > max_dist {
                 continue;
             }
         }
-        let tier_penalty = match detected_tier {
-            Some(t) if t != entry.rarity => 1.5,
-            _ => 0.0,
+        let has_canon_twin = exact_canon
+            && dict
+                .iter()
+                .filter(|other| canonical_root(&other.name) == entry_canon)
+                .count()
+                > 1;
+        let tier_penalty = if exact_canon {
+            match detected_tier {
+                Some(t) if t != entry.rarity && has_canon_twin => 0.05,
+                _ => 0.0,
+            }
+        } else {
+            match detected_tier {
+                Some(t) if t != entry.rarity => 0.55,
+                _ => 0.0,
+            }
         };
         let bang_ref = entry.name.chars().filter(|c| *c == '\u{FF01}').count() as isize;
-        let bang_penalty = (bang_ocr - bang_ref).unsigned_abs() as f64 * 1.25;
+        let bang_penalty = if exact_canon && !has_canon_twin {
+            0.0
+        } else {
+            (bang_ocr - bang_ref).unsigned_abs() as f64 * 1.25
+        };
         let total_cost = dist + tier_penalty + bang_penalty;
 
         if best.map(|(_, s)| total_cost < s).unwrap_or(true) {
@@ -280,6 +461,23 @@ pub(crate) fn match_augment(
         }
     }
     None
+}
+
+pub(crate) fn match_augment(
+    raw_or_clean: &str,
+    detected_tier: Option<AugmentRarity>,
+    dict: &[AugmentDictEntry],
+) -> Option<(String, String, f64)> {
+    let candidates = extract_ocr_candidates(raw_or_clean);
+    let mut best: Option<(String, String, f64)> = None;
+    for cand in &candidates {
+        if let Some(hit) = match_augment_single(cand, detected_tier, dict) {
+            if best.as_ref().map(|b| hit.2 < b.2).unwrap_or(true) {
+                best = Some(hit);
+            }
+        }
+    }
+    best
 }
 
 /// Stretch luminance contrast for washed-out prismatic cyan/white or silver metallic titles:
@@ -382,7 +580,7 @@ impl TitleOcrAdapter for MockTitleOcrAdapter {
                 let raw = texts.get(idx)?;
                 let clean = clean_ocr_text(raw);
                 let tier = parse_tier_hint(tier_hint);
-                let (aug_id, aug_name, _) = match_augment(&clean, tier, &self.dict)?;
+                let (aug_id, aug_name, _) = match_augment(raw, tier, &self.dict)?;
                 Some(MatchedCardSlot {
                     slot: idx + 1,
                     detected_tier: tier,
@@ -482,14 +680,15 @@ impl WinRtZhOcrAdapter {
         tier: Option<AugmentRarity>,
         high_contrast: bool,
     ) -> Option<MatchedCardSlot> {
-        let res = self
+        let raw = self
             .start_ocr_async(frame, rect, high_contrast)
             .ok()
             .and_then(|op| op.get().ok())
             .and_then(|r| r.Text().ok())
-            .map(|h| clean_ocr_text(&h.to_string_lossy()))
+            .map(|h| h.to_string_lossy())
             .unwrap_or_default();
-        match_augment(&res, tier, &self.dict).map(|(id, nm, _)| MatchedCardSlot {
+        let res = clean_ocr_text(&raw);
+        match_augment(&raw, tier, &self.dict).map(|(id, nm, _)| MatchedCardSlot {
             slot: slot_num,
             detected_tier: tier,
             ocr_clean: res,
@@ -565,6 +764,9 @@ impl WinRtZhOcrAdapter {
                                     .min((rects_and_tiers.len() - 1) as u32)
                                     as usize;
                                 if let Ok(txt) = line.Text() {
+                                    if !row_texts[row_idx].is_empty() {
+                                        row_texts[row_idx].push('\n');
+                                    }
                                     row_texts[row_idx].push_str(&txt.to_string_lossy());
                                 }
                             }
@@ -579,7 +781,7 @@ impl WinRtZhOcrAdapter {
 
         for (i, &(slot_num, _rect, tier)) in rects_and_tiers.iter().enumerate() {
             let clean = clean_ocr_text(&row_texts[i]);
-            if let Some((aug_id, aug_name, _)) = match_augment(&clean, tier, &self.dict) {
+            if let Some((aug_id, aug_name, _)) = match_augment(&row_texts[i], tier, &self.dict) {
                 results.push(Some(MatchedCardSlot {
                     slot: slot_num,
                     detected_tier: tier,
@@ -606,7 +808,7 @@ impl WinRtZhOcrAdapter {
                 if let Ok(res) = op.get() {
                     let raw = res.Text().map(|h| h.to_string_lossy()).unwrap_or_default();
                     let clean = clean_ocr_text(&raw);
-                    if let Some((aug_id, aug_name, _)) = match_augment(&clean, tier, &self.dict) {
+                    if let Some((aug_id, aug_name, _)) = match_augment(&raw, tier, &self.dict) {
                         results[i] = Some(MatchedCardSlot {
                             slot: slot_num,
                             detected_tier: tier,
@@ -844,5 +1046,143 @@ mod tests {
         }
         assert!(!is_stat_shard_banner_or_option("罪恶快感！"));
         assert!(!is_stat_shard_banner_or_option("升级：风暴狂涌"));
+    }
+
+    #[test]
+    fn ocr_strips_riot_category_tags_and_resolves_live_cn_offers() {
+        let dict = vec![
+            AugmentDictEntry {
+                id: "2102".to_string(),
+                name: "高压锅".to_string(),
+                rarity: AugmentRarity::Silver,
+            },
+            AugmentDictEntry {
+                id: "2001".to_string(),
+                name: "扳机炼狱".to_string(),
+                rarity: AugmentRarity::Prismatic,
+            },
+            AugmentDictEntry {
+                id: "2002".to_string(),
+                name: "利刃华尔兹".to_string(),
+                rarity: AugmentRarity::Prismatic,
+            },
+            AugmentDictEntry {
+                id: "2003".to_string(),
+                name: "夺金".to_string(),
+                rarity: AugmentRarity::Prismatic,
+            },
+        ];
+
+        for (raw, tier, expected_id, expected_name) in [
+            ("高压锅\n伤害", Some(AugmentRarity::Silver), "2102", "高压锅"),
+            ("高压锅 自动", Some(AugmentRarity::Gold), "2102", "高压锅"),
+            ("扳机炼狱\n伤害", Some(AugmentRarity::Prismatic), "2001", "扳机炼狱"),
+            ("板机炼狱 伤害", Some(AugmentRarity::Silver), "2001", "扳机炼狱"),
+            ("利刃华尔兹\n伤害 功能", Some(AugmentRarity::Prismatic), "2002", "利刃华尔兹"),
+            ("夺金\n功能", Some(AugmentRarity::Prismatic), "2003", "夺金"),
+            ("夺金 功能", Some(AugmentRarity::Silver), "2003", "夺金"),
+        ] {
+            let matched = match_augment(raw, tier, &dict)
+                .unwrap_or_else(|| panic!("expected `{raw}` to match `{expected_name}`"));
+            assert_eq!(matched.0, expected_id, "raw=`{raw}`");
+            assert_eq!(matched.1, expected_name, "raw=`{raw}`");
+        }
+    }
+
+    #[test]
+    fn all_238_augments_match_100_percent_under_subtags_and_tier_shift() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("project root")
+            .to_path_buf();
+        let db = crate::stats_db::StatsDb::load_from_root(&root).expect("StatsDb");
+        let dict = build_dict(&db.augments);
+        assert!(
+            dict.len() >= 238,
+            "Expected at least 238 augments in data/aramhex/augments.json, got {}",
+            dict.len()
+        );
+
+        let mut canon_counts: HashMap<String, usize> = HashMap::new();
+        for entry in &dict {
+            *canon_counts.entry(canonical_root(&entry.name)).or_insert(0) += 1;
+        }
+
+        for entry in &dict {
+            let wrong_tier = match entry.rarity {
+                AugmentRarity::Silver => AugmentRarity::Gold,
+                AugmentRarity::Gold | AugmentRarity::Prismatic => AugmentRarity::Silver,
+            };
+
+            // (a) exact name with wrong DetectedTier
+            let hit_a = match_augment(&entry.name, Some(wrong_tier), &dict).unwrap_or_else(|| {
+                panic!(
+                    "(a) exact name with wrong tier failed for {} ({})",
+                    entry.id, entry.name
+                )
+            });
+            assert_eq!(
+                hit_a.0, entry.id,
+                "(a) wrong ID for {} ({}): got {} ({})",
+                entry.id, entry.name, hit_a.0, hit_a.1
+            );
+
+            // (b) name + "\n伤害", name + " 功能", name + "\n自动"
+            for suffix in ["\n伤害", " 功能", "\n自动"] {
+                let raw = format!("{}{}", entry.name, suffix);
+                let hit_b = match_augment(&raw, Some(wrong_tier), &dict).unwrap_or_else(|| {
+                    panic!(
+                        "(b) subtag `{suffix}` failed for {} ({})",
+                        entry.id, entry.name
+                    )
+                });
+                assert_eq!(
+                    hit_b.0, entry.id,
+                    "(b) subtag `{suffix}` wrong ID for {} ({}): got {} ({})",
+                    entry.id, entry.name, hit_b.0, hit_b.1
+                );
+            }
+
+            // (c) punctuation-stripped / lowercase variant (for unique canonical roots)
+            let is_unique_canon = canon_counts
+                .get(&canonical_root(&entry.name))
+                .copied()
+                .unwrap_or(0)
+                == 1;
+            if is_unique_canon
+                && (entry.name.contains('-')
+                    || entry.name.contains('！')
+                    || entry.name.contains('：')
+                    || entry.name.contains("OK"))
+            {
+                let stripped = canonical_root(&entry.name).to_ascii_lowercase();
+                let hit_c =
+                    match_augment(&stripped, Some(wrong_tier), &dict).unwrap_or_else(|| {
+                        panic!(
+                            "(c) stripped/lower `{stripped}` failed for {} ({})",
+                            entry.id, entry.name
+                        )
+                    });
+                assert_eq!(
+                    hit_c.0, entry.id,
+                    "(c) stripped/lower `{stripped}` wrong ID for {} ({}): got {} ({})",
+                    entry.id, entry.name, hit_c.0, hit_c.1
+                );
+            }
+        }
+
+        // Explicit canonical lookalike & punctuation edge cases
+        for (raw, expected_id) in [
+            ("纯粹主义者术师", "2018"),
+            ("回力0k镖", "1061"),
+            ("回力ok镖", "1061"),
+        ] {
+            let hit = match_augment(raw, Some(AugmentRarity::Silver), &dict)
+                .unwrap_or_else(|| panic!("expected `{raw}` to match `{expected_id}`"));
+            assert_eq!(hit.0, expected_id, "raw=`{raw}`");
+        }
+        let bang_hit = match_augment("邦", Some(AugmentRarity::Silver), &dict)
+            .expect("expected `邦` to match `邦！`");
+        assert_eq!(bang_hit.1, "邦！");
     }
 }

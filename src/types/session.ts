@@ -229,6 +229,8 @@ export interface SensorHealthView {
   visionDetail: string;
   liveClientStatus: string;
   liveClientDetail: string;
+  lcuStatus?: string;
+  lcuDetail?: string;
 }
 
 export interface SessionProjection {

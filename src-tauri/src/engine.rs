@@ -419,22 +419,29 @@ pub fn process_card_offer_with_flag(
     now_ms: u64,
     explicit_reroll: bool,
 ) -> MatchState {
-    let within_reroll_window = prev
+    let elapsed_ms = prev
         .last_offer_ms
-        .map(|last| now_ms.saturating_sub(last) <= REROLL_GUARD_WINDOW_MS)
-        .unwrap_or(false);
+        .map(|last| now_ms.saturating_sub(last))
+        .unwrap_or(u64::MAX);
+    let within_reroll_window = elapsed_ms <= REROLL_GUARD_WINDOW_MS;
 
+    let modal_was_dismissed = prev.last_offer_ms.is_some() && prev.offered_augments.is_empty();
     let unresolved_active_offer =
         prev.last_offer_ms.is_some() && !prev.offered_augments.is_empty();
     let quick_provisional_rollback =
         prev.provisional_auto_lock_id.is_some() && within_reroll_window;
-    let stage_not_yet_picked =
-        prev.last_offer_ms.is_some() && (prev.owned_augments.len() < prev.stage as usize);
+    let stage_not_yet_picked = prev.last_offer_ms.is_some()
+        && !modal_was_dismissed
+        && (prev.owned_augments.len() < prev.stage as usize);
+    let dismissed_recent_reroll_flicker = modal_was_dismissed
+        && prev.owned_augments.len() < prev.stage as usize
+        && elapsed_ms < 3_500;
 
     let is_reroll = explicit_reroll
         || unresolved_active_offer
         || quick_provisional_rollback
-        || stage_not_yet_picked;
+        || stage_not_yet_picked
+        || dismissed_recent_reroll_flicker;
 
     let mut next = prev.clone();
     if is_reroll {
@@ -446,7 +453,9 @@ pub fn process_card_offer_with_flag(
     let next_stage = if is_reroll || prev.last_offer_ms.is_none() {
         prev.stage.clamp(1, MAX_AUGMENT_STAGE)
     } else {
-        ((next.owned_augments.len() as u8) + 1).clamp(1, MAX_AUGMENT_STAGE)
+        (prev.stage.saturating_add(1))
+            .max((next.owned_augments.len() as u8).saturating_add(1))
+            .clamp(1, MAX_AUGMENT_STAGE)
     };
 
     next.stage = next_stage;
@@ -589,6 +598,70 @@ fn is_pure_tank_item(item_id: &str) -> bool {
 
 fn is_pure_enchanter_item(item_id: &str) -> bool {
     matches!(item_id, "6617" | "3107" | "6621" | "3504" | "6616")
+}
+
+fn is_adc_crit_or_lethality_item(item_id: &str) -> bool {
+    matches!(
+        item_id,
+        "3087" // 斯塔缇克电刃 Statikk Shiv
+            | "3031" // 无尽之刃 IE
+            | "3094" // 疾射火炮 RFC
+            | "3046" // 幻影之舞 PD
+            | "6676" // 收集者 Collector
+            | "3085" // 卢安娜的飓风 Runaan's
+            | "3036" // 多米尼克领主的致意 LDR
+            | "3033" // 凡性的提醒 Mortal Reminder
+            | "3095" // 岚切 Stormrazor
+            | "3124" // 鬼索的狂暴之刃 Guinsoo's
+            | "6672" // 海妖杀手 Kraken
+            | "6673" // 不朽盾弓 Shieldbow
+            | "6675" // 纳沃利迅刃 Navori
+            | "3142" // 幽梦之灵 Youmuu's
+            | "6697" // 傲慢 Hubris
+            | "6695" // 巨蛇之牙 Serpent's Fang
+            | "6696" // 公理圆弧 Axiom Arc
+            | "3814" // 夜之锋刃 Edge of Night
+            | "3179" // 黯影阔剑 Umbral Glaive
+            | "6701" // 感电三轮刃/机会 Opportunity
+            | "6698" // 亵渎九头蛇 Profane Hydra
+            | "6699" // 感电三轮刃 Voltaic Cyclosword
+    )
+}
+
+fn is_flex_item_role_pure(
+    item_id: &str,
+    hero_profile: DamageProfile,
+    hero_id: &str,
+    owns_tank_enabling_aug: bool,
+    db: &StatsDb,
+) -> bool {
+    match hero_profile {
+        DamageProfile::Tank => {
+            if is_adc_crit_or_lethality_item(item_id) {
+                return false;
+            }
+            if let Some(meta) = db.item_metadata.get(item_id) {
+                let is_pure_adc_crit = meta
+                    .types
+                    .iter()
+                    .any(|t| t == "CriticalStrike" || t == "ArmorPenetration")
+                    && !meta
+                        .types
+                        .iter()
+                        .any(|t| t == "Health" || t == "Armor" || t == "SpellBlock");
+                if is_pure_adc_crit {
+                    return false;
+                }
+            }
+            true
+        }
+        DamageProfile::Ad | DamageProfile::Ap => {
+            if is_pure_tank_item(item_id) && !owns_tank_enabling_aug {
+                return false;
+            }
+            is_item_compatible_with_profile(item_id, hero_profile, hero_id, db)
+        }
+    }
 }
 
 fn is_item_compatible_with_profile(
@@ -894,15 +967,16 @@ pub fn compute_shopping_plan_with_counter(
     }
 
     let deducted_gold: u32 = deducted_owned.iter().map(|c| c.total).sum();
-    let remaining_gold_to_finish = target_item_total.saturating_sub(deducted_gold);
-    let can_complete_now = current_gold >= remaining_gold_to_finish;
+    let gold_needed_after_components = target_item_total.saturating_sub(deducted_gold);
+    let can_complete_now = current_gold >= gold_needed_after_components;
+    let remaining_gold_to_finish = gold_needed_after_components.saturating_sub(current_gold);
 
     if can_complete_now {
-        let mut gold_left = current_gold - remaining_gold_to_finish;
+        let mut gold_left = current_gold - gold_needed_after_components;
         let mut recommended_buys = vec![RecipeComponent {
             id: target_id.clone(),
             name: format!("{target_item_name} (直接合成)"),
-            total: remaining_gold_to_finish,
+            total: gold_needed_after_components,
         }];
         if let Some(ref uc) = urgent_counter_item {
             if uc.id != target_id && uc.total <= gold_left {
@@ -1050,35 +1124,63 @@ impl TacticsEngine {
         let has_live_track_signals = !state.owned_augments.is_empty()
             || !state.board.owned_item_ids.is_empty()
             || effective_enemy_melee_count.is_some();
+        let static_affinities: Vec<f64> = {
+            thread_local! {
+                static STATIC_AFFINITY_CACHE: std::cell::RefCell<
+                    std::collections::HashMap<(usize, String, u8), Vec<f64>>,
+                > = std::cell::RefCell::new(std::collections::HashMap::new());
+            }
+            let band_key = matches!(state.band, StatBand::Top) as u8;
+            let cache_key = (db as *const StatsDb as usize, state.hero_id.clone(), band_key);
+            STATIC_AFFINITY_CACHE.with(|cell| {
+                let mut cache = cell.borrow_mut();
+                if let Some(cached) = cache.get(&cache_key) {
+                    return cached.clone();
+                }
+                let computed: Vec<f64> = tracks
+                    .iter()
+                    .map(|t| {
+                        let mut static_affinity = 0.0f64;
+                        if let Some(amap) = hero_aug_map {
+                            for pid in &t.pivot_augment_ids {
+                                if let Some(s) = amap.get(pid) {
+                                    if s.games >= min_affinity_games {
+                                        static_affinity += 2.0 + (s.win_rate - hero_base_wr) * 80.0;
+                                    }
+                                }
+                            }
+                            for sid in &t.synergy_augment_ids {
+                                if let Some(s) = amap.get(sid) {
+                                    if s.games >= min_affinity_games {
+                                        static_affinity +=
+                                            0.6 + (s.win_rate - hero_base_wr).max(0.0) * 40.0;
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(imap) = hero_items_map {
+                            for item_id in &t.core_item_ids {
+                                if let Some(is) = imap.get(item_id) {
+                                    if is.games >= 300 {
+                                        static_affinity += 1.4;
+                                    }
+                                }
+                            }
+                        }
+                        static_affinity
+                    })
+                    .collect();
+                if cache.len() > 512 {
+                    cache.clear();
+                }
+                cache.insert(cache_key, computed.clone());
+                computed
+            })
+        };
         let mut scored_tracks: Vec<(&CompTrack, f64)> = tracks
             .iter()
-            .map(|t| {
-                let mut static_affinity = 0.0f64;
-                if let Some(amap) = hero_aug_map {
-                    for pid in &t.pivot_augment_ids {
-                        if let Some(s) = amap.get(pid) {
-                            if s.games >= min_affinity_games {
-                                static_affinity += 2.0 + (s.win_rate - hero_base_wr) * 80.0;
-                            }
-                        }
-                    }
-                    for sid in &t.synergy_augment_ids {
-                        if let Some(s) = amap.get(sid) {
-                            if s.games >= min_affinity_games {
-                                static_affinity += 0.6 + (s.win_rate - hero_base_wr).max(0.0) * 40.0;
-                            }
-                        }
-                    }
-                }
-                if let Some(imap) = hero_items_map {
-                    for item_id in &t.core_item_ids {
-                        if let Some(is) = imap.get(item_id) {
-                            if is.games >= 300 {
-                                static_affinity += 1.4;
-                            }
-                        }
-                    }
-                }
+            .zip(static_affinities.iter().copied())
+            .map(|(t, static_affinity)| {
 
                 // Map static hero affinity smoothly into 58.0 ..= 84.0
                 let normalized_static = if static_affinity >= 0.0 {
@@ -1433,8 +1535,71 @@ impl TacticsEngine {
         }
 
         // Live mechanic boosts into synergy_item_boosts when owned_augments is non-empty (within profile)
+        let mut mechanic_synergy_label: Option<(&str, &'static str)> = None;
         if !state.owned_augments.is_empty() {
             let mut mechanic_candidates: Vec<&str> = Vec::new();
+            for owned_aug in &state.owned_augments {
+                let aug_meta = db.augments.get(owned_aug);
+                let aug_name = aug_meta
+                    .map(|m| m.name.as_str())
+                    .unwrap_or(owned_aug.as_str());
+                let aug_desc = aug_meta.map(|m| m.desc.as_str()).unwrap_or("");
+
+                // Proximity Burn / Max-HP AoE (e.g. 2102 高压锅)
+                if owned_aug == "2102"
+                    || aug_desc.contains("灼烧")
+                    || aug_desc.contains("周围敌人")
+                {
+                    match hero_base_profile {
+                        DamageProfile::Tank => {
+                            mechanic_candidates.extend_from_slice(&["6664", "3068", "2502", "3084"]);
+                            if mechanic_synergy_label.is_none() {
+                                mechanic_synergy_label = Some((aug_name, "贴脸灼烧"));
+                            }
+                        }
+                        DamageProfile::Ap => {
+                            mechanic_candidates.extend_from_slice(&["6653", "2503"]);
+                            if mechanic_synergy_label.is_none() {
+                                mechanic_synergy_label = Some((aug_name, "持续灼烧"));
+                            }
+                        }
+                        DamageProfile::Ad => {}
+                    }
+                }
+
+                // Spell Crit (e.g. 3123 / 1048 珠光护手 / 珠光手镯)
+                if owned_aug == "3123"
+                    || owned_aug == "1048"
+                    || aug_desc.contains("技能可以暴击")
+                {
+                    match hero_base_profile {
+                        DamageProfile::Ap => {
+                            mechanic_candidates.extend_from_slice(&["4645", "3089"]);
+                            if mechanic_synergy_label.is_none() {
+                                mechanic_synergy_label = Some((aug_name, "技能暴击"));
+                            }
+                        }
+                        DamageProfile::Ad => {
+                            mechanic_candidates.extend_from_slice(&["3031", "3161"]);
+                            if mechanic_synergy_label.is_none() {
+                                mechanic_synergy_label = Some((aug_name, "技能暴击"));
+                            }
+                        }
+                        DamageProfile::Tank => {}
+                    }
+                }
+
+                // Heal / Shield amplification
+                if (aug_desc.contains("治疗效果") || aug_desc.contains("护盾强效"))
+                    && (hero_base_profile == DamageProfile::Tank || hero_is_melee == Some(true))
+                {
+                    mechanic_candidates.extend_from_slice(&["3065", "2502"]);
+                    if mechanic_synergy_label.is_none() {
+                        mechanic_synergy_label = Some((aug_name, "回复护盾"));
+                    }
+                }
+            }
+
             let has_ult_cd = state
                 .owned_augments
                 .iter()
@@ -1692,7 +1857,69 @@ impl TacticsEngine {
                 } else {
                     "track_core"
                 };
+                if !is_manual_selection && !state.owned_augments.is_empty() {
+                    if let Some((ref aug_name, theme)) = mechanic_synergy_label {
+                        build_phase_label = format!("联动「{aug_name}」{theme}出装");
+                    } else if let Some(matched_aug_id) = state.owned_augments.iter().find(|id| {
+                        track.pivot_augment_ids.contains(id)
+                            || track.synergy_augment_ids.contains(id)
+                    }) {
+                        let aug_name = db
+                            .augments
+                            .get(matched_aug_id)
+                            .map(|m| m.name.as_str())
+                            .unwrap_or(matched_aug_id.as_str());
+                        build_phase_label = format!("联动「{aug_name}」· {}", track.name);
+                    }
+                }
                 (blended, src.to_string(), None, None)
+            } else if !state.owned_augments.is_empty()
+                && (!synergy_item_boosts.is_empty() || mechanic_synergy_label.is_some())
+            {
+                let mut blended = Vec::new();
+                let mut seen = HashSet::new();
+                for item_id in &synergy_item_boosts {
+                    if blended.len() >= 2 {
+                        break;
+                    }
+                    if !blocked_item_set.contains(item_id)
+                        && is_track_item_allowed_for_carry(item_id)
+                        && is_flex_item_role_pure(
+                            item_id,
+                            hero_base_profile,
+                            &state.hero_id,
+                            owns_tank_enabling_aug,
+                            db,
+                        )
+                        && seen.insert(item_id.clone())
+                    {
+                        blended.push(item_id.clone());
+                    }
+                }
+                for item_id in &hero_default_items {
+                    if blended.len() >= 3 {
+                        break;
+                    }
+                    if !blocked_item_set.contains(item_id) && seen.insert(item_id.clone()) {
+                        blended.push(item_id.clone());
+                    }
+                }
+                if let Some((ref aug_name, theme)) = mechanic_synergy_label {
+                    build_phase_label = format!("联动「{aug_name}」{theme}出装");
+                } else if let Some(first_aug) = state.owned_augments.first() {
+                    let aug_name = db
+                        .augments
+                        .get(first_aug)
+                        .map(|m| m.name.as_str())
+                        .unwrap_or(first_aug.as_str());
+                    build_phase_label = format!("联动「{aug_name}」协同出装");
+                }
+                (
+                    blended,
+                    "augment_synergy".to_string(),
+                    top_ordered_build.map(|b| b.win),
+                    top_ordered_build.map(|b| b.pick),
+                )
             } else {
                 (
                     hero_default_items.clone(),
@@ -1833,7 +2060,16 @@ impl TacticsEngine {
             }
         }
         for item_id in synergy_item_boosts {
-            if !blocked_item_set.contains(&item_id) && flex_seen.insert(item_id.clone()) {
+            if !blocked_item_set.contains(&item_id)
+                && is_flex_item_role_pure(
+                    &item_id,
+                    hero_base_profile,
+                    &state.hero_id,
+                    owns_tank_enabling_aug,
+                    db,
+                )
+                && flex_seen.insert(item_id.clone())
+            {
                 flex_item_ids.push(item_id);
             }
         }
@@ -1862,6 +2098,15 @@ impl TacticsEngine {
                 for (id, _) in rec_entries {
                     if flex_item_ids.len() >= 4 {
                         break;
+                    }
+                    if !is_flex_item_role_pure(
+                        id,
+                        hero_base_profile,
+                        &state.hero_id,
+                        owns_tank_enabling_aug,
+                        db,
+                    ) {
+                        continue;
                     }
                     if flex_seen.insert(id.clone()) {
                         flex_item_ids.push(id.clone());
@@ -3598,5 +3843,82 @@ mod tests {
             hint.contains("回归基本功") && hint.contains("机制冲突"),
             "Unexpected conflict hint: {hint}"
         );
+    }
+
+    #[test]
+    fn tahm_kench_2102_pressure_cooker_s1_synergy_and_tank_flex_purity() {
+        let db = load_db();
+        let state = MatchState {
+            hero_id: "223".to_string(), // 塔姆 Tahm Kench
+            band: StatBand::All,
+            stage: 1,
+            owned_augments: vec!["2102".to_string()], // 高压锅
+            selected_track_id: None,
+            ..MatchState::default()
+        };
+        let plan = TacticsEngine::evaluate(&state, &db);
+        assert!(
+            !plan.core_item_ids.iter().any(|id| id == "3087")
+                && !plan.flex_item_ids.iter().any(|id| id == "3087"),
+            "Tank hero 223 must NEVER get Statikk Shiv (3087) in core ({:?}) or flex ({:?})",
+            plan.core_item_ids,
+            plan.flex_item_ids
+        );
+        assert!(
+            plan.core_item_ids
+                .iter()
+                .any(|id| matches!(id.as_str(), "6664" | "3068" | "2502")),
+            "Tahm Kench with 2102 (高压锅) must include a burn/aura tank item (6664/3068/2502) in core_item_ids: {:?}",
+            plan.core_item_ids
+        );
+        assert!(
+            plan.build_phase_label.contains("高压锅"),
+            "build_phase_label should cite 高压锅, got: {}",
+            plan.build_phase_label
+        );
+    }
+
+    #[test]
+    fn grayscreen_brief_subtracts_current_cash_from_remaining_gold_to_finish() {
+        let db = load_db();
+        // 3084 Heartsteel is 3000g; with 1954g cash and 0 components, remaining_gold_to_finish == 1046.
+        let brief = compute_shopping_plan(&["3084".to_string()], &[], 1954.0, &db);
+        assert_eq!(brief.target_item_total, 3000);
+        assert_eq!(brief.remaining_gold_to_finish, 1046);
+        assert!(!brief.can_complete_now);
+    }
+
+    #[test]
+    fn stage_advances_s1_to_s4_after_offer_dismissed_even_with_zero_auto_picks() {
+        let db = load_db();
+        let mut state = MatchState {
+            hero_id: "99".to_string(),
+            ..MatchState::default()
+        };
+
+        let offers = [
+            (1_000u64, vec!["1002".to_string(), "1029".to_string(), "1037".to_string()]),
+            (5_000u64, vec!["1004".to_string(), "1134".to_string(), "1416".to_string()]),
+            (25_000u64, vec!["2102".to_string(), "1046".to_string(), "1308".to_string()]),
+            (45_000u64, vec!["1061".to_string(), "2018".to_string(), "1002".to_string()]),
+        ];
+
+        for (idx, (ts_ms, cards)) in offers.into_iter().enumerate() {
+            let expected_stage = (idx + 1) as u8;
+            state = process_card_offer(&state, cards, ts_ms);
+            assert_eq!(
+                state.stage, expected_stage,
+                "Stage must advance cleanly to S{expected_stage} even when owned_augments is empty"
+            );
+            assert!(state.owned_augments.is_empty());
+            let plan = TacticsEngine::evaluate(&state, &db);
+            assert_eq!(
+                plan.evaluated_cards.len(),
+                3,
+                "S{expected_stage} must evaluate all 3 offered augments"
+            );
+            // Simulate OfferDismissed without CardAutoPicked recording an owned augment
+            state.offered_augments.clear();
+        }
     }
 }

@@ -169,12 +169,12 @@ export function CardsHud({
         {/* Ultra-slim floating micro-controls */}
         <div className="mb-1 flex items-center justify-between gap-1.5 px-0.5">
           <div className="flex min-w-0 items-center gap-1.5">
-            <span className="hx-glass-shell inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold text-[#F3EFE6]">
+            <span className="hx-frosted-shell hx-frosted-pill inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-bold text-[#F3EFE6]">
               <Sparkles className="h-2.5 w-2.5 text-[#0ED3C5]" />
               <span className="truncate">{plan.heroName}</span>
             </span>
             {plan.shouldReroll && (
-              <span className="hex-pulse-amber inline-flex items-center gap-1 rounded-full border border-amber-400/60 bg-amber-500/20 px-2 py-0.5 text-[10px] font-semibold text-amber-200">
+              <span className="hex-pulse-amber inline-flex items-center gap-1 rounded-full border border-amber-400/60 bg-amber-500/20 px-2 py-0.5 text-[10px] font-semibold text-amber-200 backdrop-blur-md">
                 <Dices className="h-2.5 w-2.5 text-amber-300" />
                 建议换牌
               </span>
@@ -185,7 +185,7 @@ export function CardsHud({
               <button
                 type="button"
                 onClick={onRescan}
-                className="hx-glass-shell inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold text-[#9DF7F0] transition hover:border-[#0ED3C5]/50 hover:bg-[#0ED3C5]/15"
+                className="hx-frosted-shell hx-frosted-pill inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-semibold text-[#9DF7F0] transition hover:border-[#0ED3C5]/50 hover:bg-[#0ED3C5]/15"
                 title="重新扫描当前海克斯候选牌"
               >
                 <RefreshCw className="h-2.5 w-2.5" />
@@ -196,7 +196,7 @@ export function CardsHud({
               <button
                 type="button"
                 onClick={onDismissOffer}
-                className="hx-glass-shell inline-flex items-center gap-0.5 rounded-full px-2 py-0.5 text-[10px] font-semibold text-slate-300 transition hover:border-rose-400/50 hover:bg-rose-500/15 hover:text-rose-200"
+                className="hx-frosted-shell hx-frosted-pill inline-flex items-center gap-0.5 px-2 py-0.5 text-[10px] font-semibold text-slate-300 transition hover:border-rose-400/50 hover:bg-rose-500/15 hover:text-rose-200"
                 title="收起当前候选牌评分条"
               >
                 <X className="h-2.5 w-2.5" />
@@ -216,12 +216,12 @@ export function CardsHud({
                 key={`${card.slotIndex}-${card.augmentId}`}
                 type="button"
                 onClick={() => onLockCard(card.augmentId)}
-                className={`hex-pop-down hx-pill-card group relative flex flex-col justify-between overflow-hidden rounded-xl border text-left transition duration-150 hover:-translate-y-0.5 ${
+                className={`hex-pop-down hx-frosted-shell hx-pill-card group relative flex flex-col justify-between overflow-hidden rounded-xl border text-left transition duration-150 hover:-translate-y-0.5 ${
                   isBest
                     ? 'hex-best-glow border-emerald-400/70'
                     : card.tag === 'trap'
                       ? 'border-rose-500/60'
-                      : 'border-white/12 hover:border-[#0ED3C5]/55'
+                      : 'border-white/16 hover:border-[#0ED3C5]/60'
                 }`}
               >
                 {/* Top Arcane hairline */}
