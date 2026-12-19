@@ -26,48 +26,48 @@
   }
 }
 
-/* Apple visionOS / Translucent Dark Crystal Frosted Glass System */
+/* Apple visionOS / High-Contrast Deep Obsidian Frosted Acrylic */
 .hx-frosted-shell {
-  background: linear-gradient(145deg, rgba(22, 30, 48, 0.58) 0%, rgba(11, 16, 28, 0.68) 100%);
-  backdrop-filter: blur(28px) saturate(180%);
-  -webkit-backdrop-filter: blur(28px) saturate(180%);
-  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: linear-gradient(155deg, rgba(10, 16, 30, 0.88) 0%, rgba(5, 9, 19, 0.93) 100%);
+  backdrop-filter: blur(28px) saturate(185%);
+  -webkit-backdrop-filter: blur(28px) saturate(185%);
+  border: 1px solid rgba(255, 255, 255, 0.22);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.22),
-    0 20px 48px rgba(0, 0, 0, 0.42);
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    0 20px 48px rgba(0, 0, 0, 0.62);
   user-select: none;
 }
 
 .hx-frosted-card {
-  background: linear-gradient(160deg, rgba(255, 255, 255, 0.09) 0%, rgba(255, 255, 255, 0.03) 100%);
-  backdrop-filter: blur(18px) saturate(160%);
-  -webkit-backdrop-filter: blur(18px) saturate(160%);
-  border: 1px solid rgba(255, 255, 255, 0.13);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.15);
+  background: linear-gradient(160deg, rgba(17, 25, 44, 0.82) 0%, rgba(10, 16, 30, 0.88) 100%);
+  backdrop-filter: blur(20px) saturate(170%);
+  -webkit-backdrop-filter: blur(20px) saturate(170%);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
   border-radius: 14px;
   transition: all 150ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .hx-frosted-card:hover {
-  background: linear-gradient(160deg, rgba(255, 255, 255, 0.12) 0%, rgba(255, 255, 255, 0.05) 100%);
-  border-color: rgba(255, 255, 255, 0.2);
+  background: linear-gradient(160deg, rgba(24, 35, 60, 0.88) 0%, rgba(14, 22, 40, 0.92) 100%);
+  border-color: rgba(255, 255, 255, 0.28);
 }
 
 .hx-frosted-pill {
-  background: rgba(255, 255, 255, 0.08);
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(15, 23, 42, 0.82);
+  border: 1px solid rgba(255, 255, 255, 0.2);
   border-radius: 999px;
 }
 
 /* 2026 Tier-1 Esports Glassmorphism Design System */
 .hx-glass-shell {
-  background: linear-gradient(145deg, rgba(22, 30, 48, 0.58) 0%, rgba(11, 16, 28, 0.68) 100%);
-  backdrop-filter: blur(28px) saturate(180%);
-  -webkit-backdrop-filter: blur(28px) saturate(180%);
-  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: linear-gradient(155deg, rgba(10, 16, 30, 0.88) 0%, rgba(5, 9, 19, 0.93) 100%);
+  backdrop-filter: blur(28px) saturate(185%);
+  -webkit-backdrop-filter: blur(28px) saturate(185%);
+  border: 1px solid rgba(255, 255, 255, 0.22);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.22),
-    0 20px 48px rgba(0, 0, 0, 0.42);
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    0 20px 48px rgba(0, 0, 0, 0.62);
   user-select: none;
 }
 
@@ -194,16 +194,15 @@
   animation: hexBestCardGlow 2s ease-in-out infinite;
 }
 
-/* Zero-Occlusion 60px Floating Pill Card (visionOS Crystal Glass) */
+/* High-Contrast Floating Pill Card (Deep Obsidian Acrylic) */
 .hx-pill-card {
-  height: 58px;
-  max-height: 60px;
-  background: linear-gradient(145deg, rgba(22, 30, 48, 0.62) 0%, rgba(11, 16, 28, 0.74) 100%);
-  backdrop-filter: blur(28px) saturate(180%);
-  -webkit-backdrop-filter: blur(28px) saturate(180%);
+  min-height: 68px;
+  background: linear-gradient(155deg, rgba(10, 16, 30, 0.90) 0%, rgba(5, 9, 19, 0.95) 100%);
+  backdrop-filter: blur(28px) saturate(185%);
+  -webkit-backdrop-filter: blur(28px) saturate(185%);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.22),
-    0 14px 32px rgba(0, 0, 0, 0.45);
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    0 16px 36px rgba(0, 0, 0, 0.62);
 }
 
 /* Instant Arcane Obsidian Glass Hover Tooltip */

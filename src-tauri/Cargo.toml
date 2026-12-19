@@ -1,6 +1,6 @@
 [package]
 name = "hextactics"
-version = "5.1.0"
+version = "5.1.1"
 description = "HexTactics - ARAM Mayhem Dynamic Comp Guide Overlay"
 authors = ["HexTactics Team"]
 edition = "2021"

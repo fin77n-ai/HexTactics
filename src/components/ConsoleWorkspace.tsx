@@ -27,6 +27,7 @@ import type {
 } from '../types/session';
 import { formatRatePct, formatSignedRatePct } from '../utils/format';
 import { GameAvatar } from './GameIcons';
+import { ItemIcon } from './ItemIcon';
 
 interface ConsoleWorkspaceProps {
   projection: SessionProjection;
@@ -224,7 +225,7 @@ export function ConsoleWorkspace({
             {/* 1) 选人大厅 */}
             <span
               data-testid="status-pill-lcu"
-              className="hx-frosted-pill inline-flex items-center gap-1.5 px-2.5 py-0.5 text-[11px] font-semibold text-slate-200"
+              className="hx-frosted-pill inline-flex items-center gap-1.5 px-2.5 py-0.5 text-xs font-bold text-slate-100"
             >
               <span
                 className={`h-2 w-2 rounded-full ${
@@ -233,7 +234,7 @@ export function ConsoleWorkspace({
                     : 'bg-amber-400/85'
                 }`}
               />
-              <span className="text-slate-400">选人大厅</span>
+              <span className="text-slate-300">选人大厅</span>
               <span className={lcuConnected ? 'text-emerald-200' : 'text-amber-200'}>
                 {lcuLabel}
               </span>
@@ -242,7 +243,7 @@ export function ConsoleWorkspace({
             {/* 2) 局内同步 */}
             <span
               data-testid="status-pill-live"
-              className="hx-frosted-pill inline-flex items-center gap-1.5 px-2.5 py-0.5 text-[11px] font-semibold text-slate-200"
+              className="hx-frosted-pill inline-flex items-center gap-1.5 px-2.5 py-0.5 text-xs font-bold text-slate-100"
             >
               <span
                 className={`h-2 w-2 rounded-full ${
@@ -251,8 +252,8 @@ export function ConsoleWorkspace({
                     : 'bg-slate-400/75'
                 }`}
               />
-              <span className="text-slate-400">局内同步</span>
-              <span className={state.hasLiveMatch ? 'text-emerald-200' : 'text-slate-300'}>
+              <span className="text-slate-300">局内同步</span>
+              <span className={state.hasLiveMatch ? 'text-emerald-200' : 'text-slate-200'}>
                 {state.hasLiveMatch ? '已连接' : '对局待机'}
               </span>
             </span>
@@ -260,10 +261,10 @@ export function ConsoleWorkspace({
             {/* 3) 识牌引擎 */}
             <span
               data-testid="status-pill-vision"
-              className="hx-frosted-pill inline-flex items-center gap-1.5 px-2.5 py-0.5 text-[11px] font-semibold text-slate-200"
+              className="hx-frosted-pill inline-flex items-center gap-1.5 px-2.5 py-0.5 text-xs font-bold text-slate-100"
             >
               <span className="h-2 w-2 rounded-full bg-cyan-400 shadow-[0_0_8px_rgba(34,211,238,0.85)]" />
-              <span className="text-slate-400">识牌引擎</span>
+              <span className="text-slate-300">识牌引擎</span>
               <span className="text-cyan-200">自动就绪</span>
             </span>
           </div>
@@ -433,10 +434,11 @@ export function ConsoleWorkspace({
                             key={item.id}
                             className="inline-flex items-center gap-1 rounded-lg border border-white/15 bg-white/[0.06] px-2 py-1 text-xs"
                           >
-                            <img
-                              src={item.iconUrl}
-                              alt={item.name}
-                              className="h-4 w-4 rounded object-cover"
+                            <ItemIcon
+                              itemId={item.id}
+                              name={item.name}
+                              iconUrl={item.iconUrl}
+                              className="h-4 w-4 rounded"
                             />
                             <span>{item.name}</span>
                           </span>
@@ -446,10 +448,11 @@ export function ConsoleWorkspace({
                             key={boot.id}
                             className="inline-flex items-center gap-1 rounded-lg border border-[#F0D598]/35 bg-[#F0D598]/15 px-2 py-1 text-xs text-[#F0D598]"
                           >
-                            <img
-                              src={boot.iconUrl}
-                              alt={boot.name}
-                              className="h-4 w-4 rounded object-cover"
+                            <ItemIcon
+                              itemId={boot.id}
+                              name={boot.name}
+                              iconUrl={boot.iconUrl}
+                              className="h-4 w-4 rounded"
                             />
                             <span>{boot.name}</span>
                           </span>
@@ -555,14 +558,17 @@ export function ConsoleWorkspace({
                       key={item.id}
                       className="hx-frosted-card flex flex-col items-center gap-1.5 p-3 text-center"
                     >
-                      <span className="text-[10px] font-bold text-slate-300">核心 #{idx + 1}</span>
-                      <img
-                        src={item.iconUrl}
-                        alt={item.name}
-                        className="h-11 w-11 rounded-xl border border-white/15 object-cover shadow"
+                      <span className="text-xs font-extrabold text-slate-200">核心 #{idx + 1}</span>
+                      <ItemIcon
+                        itemId={item.id}
+                        name={item.name}
+                        iconUrl={item.iconUrl}
+                        className="h-11 w-11 rounded-xl border-2 border-amber-300/75 shadow"
                       />
-                      <span className="line-clamp-1 text-xs font-bold text-white">{item.name}</span>
-                      <span className="font-mono text-[11px] font-bold text-[#F0D598]">
+                      <span className="line-clamp-1 text-[13px] font-extrabold text-white">
+                        {item.name}
+                      </span>
+                      <span className="font-mono text-xs font-extrabold text-amber-300">
                         {item.gold}G
                       </span>
                     </div>
@@ -584,10 +590,11 @@ export function ConsoleWorkspace({
                           key={item.id}
                           className="inline-flex items-center gap-1 rounded-lg border border-white/12 bg-white/[0.05] px-2 py-1 text-xs"
                         >
-                          <img
-                            src={item.iconUrl}
-                            alt={item.name}
-                            className="h-4 w-4 rounded object-cover"
+                          <ItemIcon
+                            itemId={item.id}
+                            name={item.name}
+                            iconUrl={item.iconUrl}
+                            className="h-4 w-4 rounded"
                           />
                           <span>{item.name}</span>
                         </span>
@@ -605,10 +612,11 @@ export function ConsoleWorkspace({
                           key={item.id}
                           className="inline-flex items-center gap-1 rounded-lg border border-white/12 bg-white/[0.05] px-2 py-1 text-xs"
                         >
-                          <img
-                            src={item.iconUrl}
-                            alt={item.name}
-                            className="h-4 w-4 rounded object-cover"
+                          <ItemIcon
+                            itemId={item.id}
+                            name={item.name}
+                            iconUrl={item.iconUrl}
+                            className="h-4 w-4 rounded"
                           />
                           <span>{item.name}</span>
                         </span>
@@ -787,14 +795,17 @@ export function ConsoleWorkspace({
                       key={item.id}
                       className="hx-frosted-card flex flex-col items-center gap-1.5 p-3 text-center"
                     >
-                      <span className="text-[10px] font-bold text-slate-300">核心 #{idx + 1}</span>
-                      <img
-                        src={item.iconUrl}
-                        alt={item.name}
-                        className="h-11 w-11 rounded-xl border border-white/15 object-cover shadow"
+                      <span className="text-xs font-extrabold text-slate-200">核心 #{idx + 1}</span>
+                      <ItemIcon
+                        itemId={item.id}
+                        name={item.name}
+                        iconUrl={item.iconUrl}
+                        className="h-11 w-11 rounded-xl border-2 border-amber-300/75 shadow"
                       />
-                      <span className="line-clamp-1 text-xs font-bold text-white">{item.name}</span>
-                      <span className="font-mono text-[11px] font-bold text-[#F0D598]">
+                      <span className="line-clamp-1 text-[13px] font-extrabold text-white">
+                        {item.name}
+                      </span>
+                      <span className="font-mono text-xs font-extrabold text-amber-300">
                         {item.gold}G
                       </span>
                     </div>
@@ -815,10 +826,11 @@ export function ConsoleWorkspace({
                             key={item.id}
                             className="inline-flex items-center gap-1 rounded-lg border border-white/12 bg-white/[0.05] px-2 py-1 text-xs"
                           >
-                            <img
-                              src={item.iconUrl}
-                              alt={item.name}
-                              className="h-4 w-4 rounded object-cover"
+                            <ItemIcon
+                              itemId={item.id}
+                              name={item.name}
+                              iconUrl={item.iconUrl}
+                              className="h-4 w-4 rounded"
                             />
                             <span>{item.name}</span>
                           </span>
@@ -836,10 +848,11 @@ export function ConsoleWorkspace({
                             key={item.id}
                             className="inline-flex items-center gap-1 rounded-lg border border-white/12 bg-white/[0.05] px-2 py-1 text-xs"
                           >
-                            <img
-                              src={item.iconUrl}
-                              alt={item.name}
-                              className="h-4 w-4 rounded object-cover"
+                            <ItemIcon
+                              itemId={item.id}
+                              name={item.name}
+                              iconUrl={item.iconUrl}
+                              className="h-4 w-4 rounded"
                             />
                             <span>{item.name}</span>
                           </span>

@@ -104,7 +104,15 @@ pub fn classify_tier(rgb: (u8, u8, u8)) -> Option<AugmentRarity> {
         return Some(AugmentRarity::Gold);
     }
     // Silver: cool neutral/bright white-silver metallic border (RGB ~160..255)
-    if r >= 130 && g >= 135 && b >= 135 && (r - b).abs() <= 40 {
+    // Require tight RGB neutrality + high luma so icy blue bridge pixels (B >> R) never classify as Silver.
+    let luma = 0.299 * (r as f64) + 0.587 * (g as f64) + 0.114 * (b as f64);
+    if r >= 130
+        && g >= 135
+        && b >= 135
+        && (b - r).abs() <= 30
+        && (g - r).abs() <= 28
+        && luma >= 145.0
+    {
         return Some(AugmentRarity::Silver);
     }
     None
@@ -120,6 +128,117 @@ pub fn has_card_backdrop_contrast(
     let (br, bg, bb) = peak_border_rgb(img, tier_rect);
     let border_peak_luma = 0.299 * (br as f64) + 0.587 * (bg as f64) + 0.114 * (bb as f64);
     title_luma <= 155.0 && (border_peak_luma - title_luma) >= 12.0
+}
+
+/// Physics-backed real card presence gate:
+/// 1. Lower dark card body (`y = 0.70..0.88`, `x = 0.12..0.88` inside `card_rect`) must be a
+///    flat dark charcoal/deep-navy interior (`mean_luma <= 72.0`, spatial `luma_stddev <= 14.0`,
+///    and `mean_b - mean_r <= 95.0` — rejecting textured icy Howling Abyss bridge stone/snow).
+/// 2. Title box must contain bright white title glyph peaks (`p95_luma >= 130.0` and
+///    `p95_luma - dark_body_mean_luma >= 38.0`).
+/// 3. Border-to-title backdrop contrast must hold.
+pub fn is_real_card_present(
+    img: &RgbaImage,
+    card_rect: PixelRect,
+    tier_rect: PixelRect,
+    title_rect: PixelRect,
+) -> bool {
+    if !has_card_backdrop_contrast(img, tier_rect, title_rect) {
+        return false;
+    }
+    if img.width() == 0 || img.height() == 0 || card_rect.w == 0 || card_rect.h == 0 {
+        return false;
+    }
+
+    // 1. Sample lower dark body: relative x = 0.12..0.88, y = 0.70..0.88 inside card_rect
+    let body_x0 = (card_rect.x.max(0) as u32)
+        .saturating_add(((card_rect.w as f64) * 0.12) as u32)
+        .min(img.width());
+    let body_x1 = (card_rect.x.max(0) as u32)
+        .saturating_add(((card_rect.w as f64) * 0.88) as u32)
+        .min(img.width());
+    let body_y0 = (card_rect.y.max(0) as u32)
+        .saturating_add(((card_rect.h as f64) * 0.70) as u32)
+        .min(img.height());
+    let body_y1 = (card_rect.y.max(0) as u32)
+        .saturating_add(((card_rect.h as f64) * 0.88) as u32)
+        .min(img.height());
+
+    if body_x1 <= body_x0 || body_y1 <= body_y0 {
+        return false;
+    }
+
+    let step_x = ((body_x1 - body_x0) / 20).max(1);
+    let step_y = ((body_y1 - body_y0) / 10).max(1);
+    let mut r_sum = 0.0f64;
+    let mut b_sum = 0.0f64;
+    let mut luma_sum = 0.0f64;
+    let mut luma_sq_sum = 0.0f64;
+    let mut cnt = 0u64;
+
+    let mut y = body_y0;
+    while y < body_y1 {
+        let mut x = body_x0;
+        while x < body_x1 {
+            let px = img.get_pixel(x, y);
+            let r = px[0] as f64;
+            let g = px[1] as f64;
+            let b = px[2] as f64;
+            let luma = 0.299 * r + 0.587 * g + 0.114 * b;
+            r_sum += r;
+            b_sum += b;
+            luma_sum += luma;
+            luma_sq_sum += luma * luma;
+            cnt += 1;
+            x += step_x;
+        }
+        y += step_y;
+    }
+    if cnt == 0 {
+        return false;
+    }
+
+    let n = cnt as f64;
+    let mean_luma = luma_sum / n;
+    let variance = (luma_sq_sum / n - mean_luma * mean_luma).max(0.0);
+    let luma_stddev = variance.sqrt();
+    let mean_b_minus_r = (b_sum - r_sum) / n;
+
+    if mean_luma > 72.0 || luma_stddev > 14.0 || mean_b_minus_r > 95.0 {
+        return false;
+    }
+
+    // 2. Sample title_box for bright white title glyph peak (p95 luma)
+    let tx0 = (title_rect.x.max(0) as u32).min(img.width());
+    let ty0 = (title_rect.y.max(0) as u32).min(img.height());
+    let tx1 = tx0.saturating_add(title_rect.w).min(img.width());
+    let ty1 = ty0.saturating_add(title_rect.h).min(img.height());
+    if tx1 <= tx0 || ty1 <= ty0 {
+        return false;
+    }
+
+    let t_step_x = ((tx1 - tx0) / 36).max(1);
+    let t_step_y = ((ty1 - ty0) / 10).max(1);
+    let mut title_lumas = Vec::with_capacity(400);
+    let mut ty = ty0;
+    while ty < ty1 {
+        let mut tx = tx0;
+        while tx < tx1 {
+            let px = img.get_pixel(tx, ty);
+            let luma = 0.299 * (px[0] as f64) + 0.587 * (px[1] as f64) + 0.114 * (px[2] as f64);
+            title_lumas.push(luma);
+            tx += t_step_x;
+        }
+        ty += t_step_y;
+    }
+    if title_lumas.is_empty() {
+        return false;
+    }
+    title_lumas.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let p95_idx = ((title_lumas.len() - 1) * 95) / 100;
+    let p95_luma = title_lumas[p95_idx];
+
+    p95_luma >= 130.0 && (p95_luma - mean_luma) >= 38.0
 }
 
 pub type LayoutCandidates = Vec<(&'static str, Vec<Option<AugmentRarity>>)>;
@@ -140,10 +259,11 @@ pub fn detect_candidate_layouts(
             slots
                 .iter()
                 .map(|s| {
+                    let card_rect = convert_norm_rect(&s.card_box, win_w, win_h);
                     let tier_rect = convert_norm_rect(&s.tier_box, win_w, win_h);
                     let title_rect = convert_norm_rect(&s.title_box, win_w, win_h);
                     classify_tier(peak_border_rgb(frame, tier_rect))
-                        .filter(|_| has_card_backdrop_contrast(frame, tier_rect, title_rect))
+                        .filter(|_| is_real_card_present(frame, card_rect, tier_rect, title_rect))
                 })
                 .collect()
         })
@@ -156,10 +276,11 @@ pub fn detect_candidate_layouts(
             slots
                 .iter()
                 .map(|s| {
+                    let card_rect = convert_norm_rect(&s.card_box, win_w, win_h);
                     let tier_rect = convert_norm_rect(&s.tier_box, win_w, win_h);
                     let title_rect = convert_norm_rect(&s.title_box, win_w, win_h);
                     classify_tier(peak_border_rgb(frame, tier_rect))
-                        .filter(|_| has_card_backdrop_contrast(frame, tier_rect, title_rect))
+                        .filter(|_| is_real_card_present(frame, card_rect, tier_rect, title_rect))
                 })
                 .collect()
         })
@@ -174,9 +295,10 @@ pub fn detect_candidate_layouts(
             slots
                 .iter()
                 .filter(|s| {
+                    let card_rect = convert_norm_rect(&s.card_box, win_w, win_h);
                     let tier_rect = convert_norm_rect(&s.tier_box, win_w, win_h);
                     let title_rect = convert_norm_rect(&s.title_box, win_w, win_h);
-                    has_card_backdrop_contrast(frame, tier_rect, title_rect)
+                    is_real_card_present(frame, card_rect, tier_rect, title_rect)
                 })
                 .count()
         })
@@ -341,6 +463,7 @@ impl TitleFingerprint {
 pub struct OfferVisualTracker {
     pub layout_key: String,
     pub offered_ids: Vec<String>,
+    pub slot_ids: Vec<Option<String>>,
     pub candidate_icons: Vec<IconSignature>,
     pub title_fps: Vec<TitleFingerprint>,
     pub baseline_luma: Vec<f64>,
@@ -348,6 +471,7 @@ pub struct OfferVisualTracker {
     pub pre_pick_hud_icons: Vec<IconSignature>,
     pub last_hovered_slot: Option<usize>,
     pub last_cursor_slot: Option<usize>,
+    pub stale_incremental_frames: u8,
 }
 
 impl OfferVisualTracker {
@@ -358,9 +482,26 @@ impl OfferVisualTracker {
         offered_ids: Vec<String>,
     ) -> Option<Self> {
         let slots = roi.layouts.get(layout_key)?;
+        let mut slot_ids = vec![None; slots.len()];
+        for (idx, id) in offered_ids.iter().enumerate() {
+            if idx < slot_ids.len() {
+                slot_ids[idx] = Some(id.clone());
+            }
+        }
+        Self::capture_initial_with_slots(frame, roi, layout_key, slot_ids)
+    }
+
+    pub fn capture_initial_with_slots(
+        frame: &RgbaImage,
+        roi: &RoiConfig,
+        layout_key: &str,
+        slot_ids: Vec<Option<String>>,
+    ) -> Option<Self> {
+        let slots = roi.layouts.get(layout_key)?;
         let w = frame.width();
         let h = frame.height();
 
+        let offered_ids: Vec<String> = slot_ids.iter().filter_map(|id| id.clone()).collect();
         let candidate_icons = slots
             .iter()
             .map(|s| IconSignature::from_rect(frame, convert_norm_rect(&s.icon_box, w, h)))
@@ -397,6 +538,7 @@ impl OfferVisualTracker {
         Some(Self {
             layout_key: layout_key.to_string(),
             offered_ids,
+            slot_ids,
             candidate_icons,
             title_fps,
             baseline_luma,
@@ -404,7 +546,15 @@ impl OfferVisualTracker {
             pre_pick_hud_icons,
             last_hovered_slot: None,
             last_cursor_slot: None,
+            stale_incremental_frames: 0,
         })
+    }
+
+    fn id_for_slot(&self, idx: usize) -> Option<String> {
+        self.slot_ids
+            .get(idx)
+            .and_then(|o| o.clone())
+            .or_else(|| self.offered_ids.get(idx).cloned())
     }
 
     /// Track which card slot the physical cursor is currently positioned over (normalized `[0..1, 0..1]`).
@@ -470,7 +620,7 @@ impl OfferVisualTracker {
     /// 3. Visual hover glow fallback (`last_hovered_slot`) for mock/headless tests.
     pub fn resolve_picked_augment(&self, post_frame: &RgbaImage, roi: &RoiConfig) -> Option<String> {
         if let Some(cursor_idx) = self.last_cursor_slot {
-            return self.offered_ids.get(cursor_idx).cloned();
+            return self.id_for_slot(cursor_idx);
         }
 
         let w = post_frame.width();
@@ -509,10 +659,10 @@ impl OfferVisualTracker {
         }
 
         if let Some((picked_idx, _)) = best_hud_match {
-            return self.offered_ids.get(picked_idx).cloned();
+            return self.id_for_slot(picked_idx);
         }
         if let Some(hover_idx) = self.last_hovered_slot {
-            return self.offered_ids.get(hover_idx).cloned();
+            return self.id_for_slot(hover_idx);
         }
         None
     }
@@ -674,17 +824,19 @@ impl<O: TitleOcrAdapter> OfferTrackerPipeline<O> {
         let win_h = frame.height();
         let mut partial_cards_visible = false;
 
-        // Ultra-fast incremental Reroll & Hover check while an OfferFrame is already open!
+        // Ultra-fast incremental Reroll, Late-Slot Fill-In & Hover check while an OfferFrame is already open!
         if !rescan {
             if let Some(mut tracker) = self.active_tracker.take() {
                 if let Some(slots) = roi.layouts.get(&tracker.layout_key) {
                     let cur_tiers: Vec<Option<AugmentRarity>> = slots
                         .iter()
                         .map(|s| {
+                            let card_rect = convert_norm_rect(&s.card_box, win_w, win_h);
                             let tier_rect = convert_norm_rect(&s.tier_box, win_w, win_h);
                             let title_rect = convert_norm_rect(&s.title_box, win_w, win_h);
-                            classify_tier(peak_border_rgb(frame, tier_rect))
-                                .filter(|_| has_card_backdrop_contrast(frame, tier_rect, title_rect))
+                            classify_tier(peak_border_rgb(frame, tier_rect)).filter(|_| {
+                                is_real_card_present(frame, card_rect, tier_rect, title_rect)
+                            })
                         })
                         .collect();
                     let visible_cnt = cur_tiers.iter().filter(|t| t.is_some()).count();
@@ -699,10 +851,11 @@ impl<O: TitleOcrAdapter> OfferTrackerPipeline<O> {
                         let alt_known = alt_slots
                             .iter()
                             .filter(|s| {
+                                let card_rect = convert_norm_rect(&s.card_box, win_w, win_h);
                                 let tier_rect = convert_norm_rect(&s.tier_box, win_w, win_h);
                                 let title_rect = convert_norm_rect(&s.title_box, win_w, win_h);
                                 classify_tier(peak_border_rgb(frame, tier_rect)).is_some_and(|_| {
-                                    has_card_backdrop_contrast(frame, tier_rect, title_rect)
+                                    is_real_card_present(frame, card_rect, tier_rect, title_rect)
                                 })
                             })
                             .count();
@@ -713,9 +866,12 @@ impl<O: TitleOcrAdapter> OfferTrackerPipeline<O> {
                         }
                     });
 
-                    // Modal is still on screen! Check per-slot TitleFingerprint for instant Reroll detection
-                    if !alt_switched && visible_cnt + 1 >= slots.len() {
+                    // Modal is genuinely still on screen (>= 2 real cards present)!
+                    // Check per-slot TitleFingerprint for instant Reroll detection AND any None slots for
+                    // Late-Slot Cursor Occlusion Recovery.
+                    if !alt_switched && visible_cnt >= 2 && visible_cnt + 1 >= slots.len() {
                         let mut changed_indices = Vec::new();
+                        let mut missing_indices = Vec::new();
                         let mut new_fps = Vec::with_capacity(slots.len());
 
                         for (idx, s) in slots.iter().enumerate() {
@@ -733,10 +889,19 @@ impl<O: TitleOcrAdapter> OfferTrackerPipeline<O> {
                             if tier_diff || glyph_diff >= 4.2 {
                                 changed_indices.push(idx);
                             }
+                            if tracker
+                                .slot_ids
+                                .get(idx)
+                                .and_then(|o| o.as_ref())
+                                .is_none()
+                            {
+                                missing_indices.push(idx);
+                            }
                             new_fps.push(fp);
                         }
 
-                        if changed_indices.is_empty() {
+                        if changed_indices.is_empty() && missing_indices.is_empty() {
+                            tracker.stale_incremental_frames = 0;
                             self.vanished_frames = 0;
                             self.last_seen_at = Some(Instant::now());
                             tracker.update_cursor_slot(cursor_norm, roi);
@@ -748,8 +913,16 @@ impl<O: TitleOcrAdapter> OfferTrackerPipeline<O> {
                         // If ALL slots changed at once (e.g. back-to-back queued S2->S3 offer without modal close),
                         // fall through to full multi-layout `recognize_frame` across both cards_4 and cards_3!
                         if changed_indices.len() < slots.len() {
-                            // One or more slots rerolled -> OCR ONLY the changed slot(s)!
-                            let subset: Vec<(PixelRect, String)> = changed_indices
+                            // Combine changed slots + any previously occluded None slots (deduplicated, sorted)
+                            let mut ocr_indices = changed_indices.clone();
+                            for &m_idx in &missing_indices {
+                                if !ocr_indices.contains(&m_idx) {
+                                    ocr_indices.push(m_idx);
+                                }
+                            }
+                            ocr_indices.sort_unstable();
+
+                            let subset: Vec<(PixelRect, String)> = ocr_indices
                                 .iter()
                                 .map(|&idx| {
                                     let s = &slots[idx];
@@ -761,21 +934,26 @@ impl<O: TitleOcrAdapter> OfferTrackerPipeline<O> {
                                 .collect();
 
                             let ocr_hits = self.ocr.recognize_titles(frame, &subset);
-                            let recognized_changed_cnt = ocr_hits
-                                .iter()
-                                .filter(|hit| hit.is_some())
-                                .count();
+                            let mut recognized_changed_cnt = 0usize;
+                            let mut recognized_any_cnt = 0usize;
+                            for (hit_pos, &slot_idx) in ocr_indices.iter().enumerate() {
+                                if matches!(ocr_hits.get(hit_pos), Some(Some(_))) {
+                                    recognized_any_cnt += 1;
+                                    if changed_indices.contains(&slot_idx) {
+                                        recognized_changed_cnt += 1;
+                                    }
+                                }
+                            }
                             let failed_changed_cnt =
                                 changed_indices.len().saturating_sub(recognized_changed_cnt);
 
-                            // Accept full reroll OR single-slot transient flip-animation glare
-                            // while unchanged slots and card modal contrast remain valid.
-                            if failed_changed_cnt <= 1 {
+                            if recognized_any_cnt > 0 {
+                                tracker.stale_incremental_frames = 0;
                                 self.vanished_frames = 0;
                                 self.last_seen_at = Some(Instant::now());
                                 let mut any_id_updated = false;
 
-                                for (hit_pos, &slot_idx) in changed_indices.iter().enumerate() {
+                                for (hit_pos, &slot_idx) in ocr_indices.iter().enumerate() {
                                     if let Some(Some(matched)) = ocr_hits.get(hit_pos) {
                                         tracker.title_fps[slot_idx] = new_fps[slot_idx].clone();
                                         tracker.baseline_tiers[slot_idx] = matched.detected_tier;
@@ -801,20 +979,29 @@ impl<O: TitleOcrAdapter> OfferTrackerPipeline<O> {
                                                 win_h,
                                             ),
                                         );
-                                        if tracker.offered_ids[slot_idx] != matched.augment_id {
-                                            tracker.offered_ids[slot_idx] =
-                                                matched.augment_id.clone();
+                                        if slot_idx < tracker.slot_ids.len()
+                                            && tracker.slot_ids[slot_idx].as_deref()
+                                                != Some(matched.augment_id.as_str())
+                                        {
+                                            tracker.slot_ids[slot_idx] =
+                                                Some(matched.augment_id.clone());
                                             any_id_updated = true;
                                         }
                                     }
-                                    // Note: if a changed slot failed OCR mid-flip animation, we intentionally
-                                    // do NOT overwrite `tracker.title_fps[slot_idx]` so the next frame retries it!
+                                    // Note: if a changed/missing slot failed OCR mid-flip animation or cursor
+                                    // occlusion, we intentionally do NOT overwrite `tracker.title_fps[slot_idx]`
+                                    // so the next frame retries it!
                                 }
 
-                                // Reroll/hover-flicker race fix:
-                                // Hovering over a card to click its reroll dice must NOT leave a stale
-                                // `last_hovered_slot` that triggers a bogus auto-pick when cards refresh!
                                 if any_id_updated {
+                                    tracker.offered_ids = tracker
+                                        .slot_ids
+                                        .iter()
+                                        .filter_map(|id| id.clone())
+                                        .collect();
+                                    // Reroll/hover-flicker race fix:
+                                    // Hovering over a card to click its reroll dice must NOT leave a stale
+                                    // `last_hovered_slot` that triggers a bogus auto-pick when cards refresh!
                                     tracker.last_hovered_slot = None;
                                     tracker.last_cursor_slot = None;
                                     tracker.update_cursor_slot(cursor_norm, roi);
@@ -830,6 +1017,26 @@ impl<O: TitleOcrAdapter> OfferTrackerPipeline<O> {
                                 tracker.update_hover_glow(frame, roi);
                                 self.active_tracker = Some(tracker);
                                 return Vec::new();
+                            } else if changed_indices.is_empty() {
+                                // Only missing slot(s) still occluded while >= 2 real cards remain steady
+                                tracker.stale_incremental_frames = 0;
+                                self.vanished_frames = 0;
+                                self.last_seen_at = Some(Instant::now());
+                                tracker.update_cursor_slot(cursor_norm, roi);
+                                tracker.update_hover_glow(frame, roi);
+                                self.active_tracker = Some(tracker);
+                                return Vec::new();
+                            } else {
+                                // Incremental OCR failed on changed slot(s): allow up to 3 frames of
+                                // transient flip-animation glare, then break out to prevent deadlock!
+                                tracker.stale_incremental_frames =
+                                    tracker.stale_incremental_frames.saturating_add(1);
+                                if failed_changed_cnt <= 1 && tracker.stale_incremental_frames < 4 {
+                                    tracker.update_cursor_slot(cursor_norm, roi);
+                                    tracker.update_hover_glow(frame, roi);
+                                    self.active_tracker = Some(tracker);
+                                    return Vec::new();
+                                }
                             }
                         }
                     }
@@ -842,7 +1049,26 @@ impl<O: TitleOcrAdapter> OfferTrackerPipeline<O> {
         let now_ms = Self::current_unix_ms();
 
         if res.cards.len() >= 2 {
-            let ids: Vec<String> = res.cards.into_iter().map(|c| c.augment_id).collect();
+            let layout_key = res.layout_name.clone().unwrap_or_else(|| {
+                if res.cards.len() == 4 {
+                    "cards_4"
+                } else {
+                    "cards_3"
+                }
+                .to_string()
+            });
+            let slot_count = roi
+                .layouts
+                .get(&layout_key)
+                .map(|s| s.len())
+                .unwrap_or(res.cards.len());
+            let mut slot_ids = vec![None; slot_count];
+            for card in &res.cards {
+                if card.slot >= 1 && card.slot <= slot_count {
+                    slot_ids[card.slot - 1] = Some(card.augment_id.clone());
+                }
+            }
+            let ids: Vec<String> = slot_ids.iter().filter_map(|id| id.clone()).collect();
 
             // Post-AutoPick refractory cooldown: ignore stray fade-out frames of the just-picked
             // offer for 2.5s ONLY if >= 2 cards match the just-closed offer (never block a genuine
@@ -869,14 +1095,6 @@ impl<O: TitleOcrAdapter> OfferTrackerPipeline<O> {
             self.vanished_frames = 0;
             self.last_seen_at = Some(Instant::now());
             self.pending_pick = None;
-            let layout_key = res.layout_name.clone().unwrap_or_else(|| {
-                if ids.len() == 4 {
-                    "cards_4"
-                } else {
-                    "cards_3"
-                }
-                .to_string()
-            });
             let is_changed = self
                 .active_tracker
                 .as_ref()
@@ -884,8 +1102,12 @@ impl<O: TitleOcrAdapter> OfferTrackerPipeline<O> {
                 .unwrap_or(true);
 
             if rescan || is_changed {
-                let mut new_tracker =
-                    OfferVisualTracker::capture_initial(frame, roi, &layout_key, ids.clone());
+                let mut new_tracker = OfferVisualTracker::capture_initial_with_slots(
+                    frame,
+                    roi,
+                    &layout_key,
+                    slot_ids,
+                );
                 if let Some(ref mut nt) = new_tracker {
                     nt.update_cursor_slot(cursor_norm, roi);
                     nt.update_hover_glow(frame, roi);
@@ -1360,6 +1582,159 @@ mod tests {
                 assert_eq!(offered_ids[2], initial_ids[2]);
             }
             other => panic!("Expected updated CardOffer on retry frame, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn stage1_pick_to_icy_bridge_never_deadlocks_and_stage2_detects_cleanly() {
+        let root = project_root();
+        let db = StatsDb::load_from_root(&root).expect("StatsDb");
+        let mut roi_loader =
+            HotRoiLoader::load(root.join("config").join("rois.json")).expect("rois.json");
+        let roi = roi_loader.get().clone();
+        let stage1_img = image::open(
+            root.join("tests")
+                .join("fixtures")
+                .join("fixture_1080p_twins_punct.png"),
+        )
+        .unwrap()
+        .to_rgba8();
+        let stage2_img = image::open(
+            root.join("tests")
+                .join("fixtures")
+                .join("fixture_1080p_3card_pivot.png"),
+        )
+        .unwrap()
+        .to_rgba8();
+
+        // Synthesize a textured Howling Abyss icy stone bridge frame:
+        // icy blue-cyan snow & textured stone cracks (B >> R, stddev 20..40, luma 75..180)
+        // that previously tricked classify_tier(Silver) + has_card_backdrop_contrast!
+        let mut icy_bridge = RgbaImage::new(1920, 1080);
+        for (x, y, px) in icy_bridge.enumerate_pixels_mut() {
+            let stone_wave = (((x * 13 + y * 7) % 64) as i32) - 32;
+            let r = (75 + stone_wave).clamp(25, 130) as u8;
+            let g = (128 + stone_wave).clamp(70, 195) as u8;
+            let b = (205 + stone_wave).clamp(155, 250) as u8;
+            *px = image::Rgba([r, g, b, 255]);
+        }
+
+        // Verify icy bridge pixels never classify as Silver
+        assert_ne!(classify_tier((95, 145, 215)), Some(AugmentRarity::Silver));
+
+        let mock_ocr = MockTitleOcrAdapter::new(
+            &db.augments,
+            vec![
+                // Stage 1: [尤里卡, 濒死悟道, 回归基本功]
+                vec![
+                    "尤里卡\n速度".to_string(),
+                    "濒死悟道\n伤害 复原力".to_string(),
+                    "回归基本功\n综合".to_string(),
+                ],
+                // Stage 2: [终极不可阻挡, 双生火焰, 升级：中娅]
+                vec![
+                    "终极不可阻挡\n复原力".to_string(),
+                    "双生火焰\n伤害".to_string(),
+                    "升级：中娅\n功能".to_string(),
+                ],
+            ],
+        );
+        let mut pipeline = OfferTrackerPipeline::new(mock_ocr);
+
+        // Stage 1 open with cursor over slot 0 (尤里卡)
+        let b0 = &roi.layouts["cards_3"][0].card_box;
+        let cursor_slot0 = Some((b0.x + b0.w * 0.5, b0.y + b0.h * 0.5));
+        let ev_s1 = pipeline.process_frame_with_cursor(&stage1_img, &roi, false, cursor_slot0);
+        let s1_ids = match ev_s1.first() {
+            Some(GameEvent::CardOffer { offered_ids, .. }) => {
+                assert_eq!(offered_ids.len(), 3);
+                offered_ids.clone()
+            }
+            other => panic!("Expected Stage 1 CardOffer, got {other:?}"),
+        };
+
+        // Transition to icy Howling Abyss bridge: must emit OfferDismissed within vanish threshold (<= 2 frames)
+        let mut dismissed = false;
+        for _ in 0..3 {
+            let ev = pipeline.process_frame_with_cursor(&icy_bridge, &roi, false, cursor_slot0);
+            if matches!(ev.first(), Some(GameEvent::OfferDismissed)) {
+                dismissed = true;
+                break;
+            }
+        }
+        assert!(
+            dismissed,
+            "Icy Howling Abyss bridge must emit OfferDismissed without deadlocking"
+        );
+        assert!(pipeline.active_tracker().is_none());
+
+        // After 320ms settle, must emit CardAutoPicked(尤里卡)
+        std::thread::sleep(Duration::from_millis(330));
+        let ev_pick = pipeline.process_frame_with_cursor(&icy_bridge, &roi, false, None);
+        assert_eq!(
+            ev_pick,
+            vec![GameEvent::CardAutoPicked {
+                augment_id: s1_ids[0].clone(),
+            }]
+        );
+
+        // Stage 2 opens: [终极不可阻挡, 双生火焰, 升级：中娅] -> must emit fresh 3-card CardOffer!
+        let ev_s2 = pipeline.process_frame_with_cursor(&stage2_img, &roi, false, None);
+        match ev_s2.first() {
+            Some(GameEvent::CardOffer { offered_ids, .. }) => {
+                assert_eq!(offered_ids.len(), 3);
+                assert_ne!(offered_ids, &s1_ids);
+            }
+            other => panic!("Expected fresh Stage 2 3-card CardOffer, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn late_slot_cursor_occlusion_recovers_missing_slot_on_next_frame() {
+        let root = project_root();
+        let db = StatsDb::load_from_root(&root).expect("StatsDb");
+        let mut roi_loader =
+            HotRoiLoader::load(root.join("config").join("rois.json")).expect("rois.json");
+        let roi = roi_loader.get().clone();
+        let offer_img = image::open(
+            root.join("tests")
+                .join("fixtures")
+                .join("fixture_1080p_twins_punct.png"),
+        )
+        .unwrap()
+        .to_rgba8();
+
+        let mock_ocr = MockTitleOcrAdapter::new(
+            &db.augments,
+            vec![
+                // Frame 1: Slot 1 occluded by cursor -> [Some(尤里卡), None, Some(回归基本功)]
+                vec![
+                    "尤里卡".to_string(),
+                    "".to_string(),
+                    "回归基本功".to_string(),
+                ],
+                // Frame 2: Cursor moves off slot 1 -> incremental OCR queries ONLY slot 1 -> 濒死悟道!
+                vec!["濒死悟道".to_string()],
+            ],
+        );
+        let mut pipeline = OfferTrackerPipeline::new(mock_ocr);
+
+        let ev1 = pipeline.process_frame(&offer_img, &roi, false);
+        let ids1 = match ev1.first() {
+            Some(GameEvent::CardOffer { offered_ids, .. }) => offered_ids.clone(),
+            other => panic!("Expected initial 2-card CardOffer, got {other:?}"),
+        };
+        assert_eq!(ids1.len(), 2);
+
+        // Frame 2: Same modal remains open, cursor moves off slot 1 -> emits updated 3-card CardOffer!
+        let ev2 = pipeline.process_frame(&offer_img, &roi, false);
+        match ev2.first() {
+            Some(GameEvent::CardOffer { offered_ids, .. }) => {
+                assert_eq!(offered_ids.len(), 3);
+                assert_eq!(offered_ids[0], ids1[0]);
+                assert_eq!(offered_ids[2], ids1[1]);
+            }
+            other => panic!("Expected 3-card CardOffer after cursor occlusion clears, got {other:?}"),
         }
     }
 }

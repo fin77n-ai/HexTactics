@@ -229,6 +229,8 @@ pub fn is_stat_shard_banner_or_option(raw: &str) -> bool {
 
 const RIOT_CATEGORY_TAGS: &[&str] = &[
     "召唤师技能",
+    "技能急速",
+    "复原力",
     "伤害",
     "功能",
     "防御",
@@ -238,6 +240,14 @@ const RIOT_CATEGORY_TAGS: &[&str] = &[
     "移动",
     "自动",
     "强化",
+    "速度",
+    "综合",
+    "攻击",
+    "法术",
+    "生命",
+    "暴击",
+    "护甲",
+    "魔抗",
     "棱彩",
     "黄金",
     "白银",
@@ -463,6 +473,80 @@ fn match_augment_single(
     None
 }
 
+fn is_ordered_subsequence(needle: &[char], haystack: &[char]) -> bool {
+    let mut ni = 0usize;
+    for &hc in haystack {
+        if ni < needle.len() && needle[ni] == hc {
+            ni += 1;
+        }
+    }
+    ni == needle.len()
+}
+
+/// Cursor-occlusion subsequence fallback:
+/// When a mouse cursor covers 1–2 middle characters (e.g. `濒道` or `濒死道` for `濒死悟道`),
+/// match an ordered 2..=4 CJK subsequence against canonical 3..=6 char augment roots
+/// ONLY when there is a unique best match (or clear margin over runner-up).
+fn match_augment_subsequence_fallback(
+    ocr_clean: &str,
+    detected_tier: Option<AugmentRarity>,
+    dict: &[AugmentDictEntry],
+) -> Option<(String, String, f64)> {
+    if is_ui_chrome_noise(ocr_clean)
+        || (is_stat_shard_banner_or_option(ocr_clean) && !dict.iter().any(|e| e.name == ocr_clean))
+    {
+        return None;
+    }
+    let ocr_canon = canonical_root(ocr_clean);
+    let ocr_chars: Vec<char> = ocr_canon.chars().collect();
+    if ocr_chars.len() < 2
+        || ocr_chars.len() > 4
+        || !ocr_chars.iter().all(|c| ('\u{4E00}'..='\u{9FFF}').contains(c))
+    {
+        return None;
+    }
+
+    let mut matches: Vec<(&AugmentDictEntry, f64)> = Vec::new();
+    for entry in dict {
+        if entry.name.ends_with("龙魂") && !ocr_clean.contains('龙') && !ocr_clean.contains('魂') {
+            continue;
+        }
+        let entry_canon = canonical_root(&entry.name);
+        let entry_chars: Vec<char> = entry_canon.chars().collect();
+        if entry_chars.len() < 3
+            || entry_chars.len() > 6
+            || entry_chars.len() <= ocr_chars.len()
+        {
+            continue;
+        }
+        let missing = entry_chars.len() - ocr_chars.len();
+        if missing > 2 || !is_ordered_subsequence(&ocr_chars, &entry_chars) {
+            continue;
+        }
+        let matches_endpoints =
+            ocr_chars[0] == entry_chars[0] && ocr_chars.last() == entry_chars.last();
+        let tier_penalty = match detected_tier {
+            Some(t) if t != entry.rarity => 0.45,
+            _ => 0.0,
+        };
+        let endpoint_penalty = if matches_endpoints { 0.0 } else { 0.35 };
+        let cost = (missing as f64) * 0.55 + endpoint_penalty + tier_penalty;
+        matches.push((entry, cost));
+    }
+
+    if matches.is_empty() {
+        return None;
+    }
+    matches.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+    let (best_entry, best_cost) = matches[0];
+    if let Some(&(runner_entry, runner_cost)) = matches.get(1) {
+        if runner_entry.id != best_entry.id && (runner_cost - best_cost) < 0.35 {
+            return None;
+        }
+    }
+    Some((best_entry.id.clone(), best_entry.name.clone(), best_cost))
+}
+
 pub(crate) fn match_augment(
     raw_or_clean: &str,
     detected_tier: Option<AugmentRarity>,
@@ -472,6 +556,16 @@ pub(crate) fn match_augment(
     let mut best: Option<(String, String, f64)> = None;
     for cand in &candidates {
         if let Some(hit) = match_augment_single(cand, detected_tier, dict) {
+            if best.as_ref().map(|b| hit.2 < b.2).unwrap_or(true) {
+                best = Some(hit);
+            }
+        }
+    }
+    if best.is_some() {
+        return best;
+    }
+    for cand in &candidates {
+        if let Some(hit) = match_augment_subsequence_fallback(cand, detected_tier, dict) {
             if best.as_ref().map(|b| hit.2 < b.2).unwrap_or(true) {
                 best = Some(hit);
             }
@@ -1184,5 +1278,30 @@ mod tests {
         let bang_hit = match_augment("邦", Some(AugmentRarity::Silver), &dict)
             .expect("expected `邦` to match `邦！`");
         assert_eq!(bang_hit.1, "邦！");
+    }
+
+    #[test]
+    fn ocr_cursor_occlusion_subsequence_and_live_cn_subtags() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("project root")
+            .to_path_buf();
+        let db = crate::stats_db::StatsDb::load_from_root(&root).expect("StatsDb");
+        let dict = build_dict(&db.augments);
+
+        for (raw, tier, expected_name) in [
+            ("濒道", Some(AugmentRarity::Prismatic), "濒死悟道"),
+            ("濒死道", Some(AugmentRarity::Prismatic), "濒死悟道"),
+            ("濒死悟道\n伤害 复原力", Some(AugmentRarity::Prismatic), "濒死悟道"),
+            ("尤里卡\n速度", Some(AugmentRarity::Prismatic), "尤里卡"),
+            ("回归基本功\n综合", Some(AugmentRarity::Prismatic), "回归基本功"),
+            ("终极不可阻挡\n复原力", Some(AugmentRarity::Silver), "终极不可阻挡"),
+            ("双生火焰\n伤害", Some(AugmentRarity::Silver), "双生火焰"),
+            ("升级：中娅\n功能", Some(AugmentRarity::Silver), "升级：中娅"),
+        ] {
+            let hit = match_augment(raw, tier, &dict)
+                .unwrap_or_else(|| panic!("expected `{raw}` to match `{expected_name}`"));
+            assert_eq!(hit.1, expected_name, "raw=`{raw}`");
+        }
     }
 }

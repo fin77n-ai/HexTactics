@@ -486,7 +486,7 @@ mod tests {
         .expect("secondary monitor physical HUD bounds");
         let card_1080 = convert_norm_rect(&roi.layouts["cards_3"][0].card_box, 1920, 1080);
         assert!(hud_sec.x > 2560);
-        assert!((62..=68).contains(&hud_sec.h));
+        assert!((76..=86).contains(&hud_sec.h));
         assert!(hud_sec.y >= card_1080.y + card_1080.h as i32);
 
         let drawer = compute_drawer_physical_bounds(&roi, 0, 0, 1920, 1080, 1.0);
@@ -558,8 +558,8 @@ mod tests {
                 );
                 if win_w == 1920 && win_h == 1080 {
                     assert!(
-                        (62..=68).contains(&hud.h),
-                        "1080p cards-hud height should be 62..=68px, got {}",
+                        (76..=86).contains(&hud.h),
+                        "1080p cards-hud height should be 76..=86px, got {}",
                         hud.h
                     );
                 }

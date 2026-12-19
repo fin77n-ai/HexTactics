@@ -32,6 +32,7 @@ import type {
 } from '../types/session';
 import { formatRatePct, formatSignedRatePct } from '../utils/format';
 import { GameAvatar } from './GameIcons';
+import { ItemIcon } from './ItemIcon';
 
 export type DrawerTab = 'items' | 'tracks';
 
@@ -410,21 +411,21 @@ export function TacticsDrawer({
                 <button
                   type="button"
                   onClick={() => setHeroPickerOpen((v) => !v)}
-                  className="truncate text-sm font-bold text-[#F3EFE6] transition hover:text-[#0ED3C5]"
+                  className="hud-text-shadow truncate text-base font-extrabold text-white transition hover:text-[#0ED3C5]"
                 >
                   {plan.heroName}
                 </button>
                 <span
                   data-testid="drawer-gold-pill"
-                  className="hx-frosted-pill inline-flex shrink-0 items-center gap-0.5 border-amber-400/35 bg-amber-500/15 px-2 py-0.5 font-mono text-[11px] font-bold tabular-nums text-[#F0D598]"
+                  className="hx-frosted-pill inline-flex shrink-0 items-center gap-0.5 border-amber-300/60 bg-amber-500/20 px-2.5 py-0.5 font-mono text-xs font-extrabold tabular-nums text-amber-300"
                 >
                   {goldInt}G
                 </span>
               </div>
-              <div className="mt-0.5 flex items-center gap-1.5 text-[10px] tabular-nums text-slate-300">
+              <div className="mt-0.5 flex items-center gap-1.5 text-xs font-semibold tabular-nums text-slate-200">
                 <span>胜率 {formatRatePct(plan.heroBaseWinRate)}</span>
-                <span className="text-white/25">·</span>
-                <span className="truncate text-[#9DF7F0]">加点 {plan.skillOrder}</span>
+                <span className="text-white/30">·</span>
+                <span className="truncate text-cyan-200">加点 {plan.skillOrder}</span>
               </div>
             </div>
           </div>
@@ -459,11 +460,11 @@ export function TacticsDrawer({
           </div>
         </div>
 
-        {/* 2-Tab Frosted Segmented Control */}
+        {/* 2-Tab High-Contrast Segmented Control */}
         <div
           role="tablist"
           aria-label="战术面板视图切换"
-          className="mt-2.5 grid grid-cols-2 gap-1 rounded-xl border border-white/12 bg-black/25 p-1"
+          className="mt-2.5 grid grid-cols-2 gap-1.5 rounded-xl border border-white/20 bg-black/45 p-1"
         >
           <button
             type="button"
@@ -471,13 +472,13 @@ export function TacticsDrawer({
             aria-selected={activeTab === 'items'}
             data-testid="drawer-tab-items"
             onClick={() => setActiveTab('items')}
-            className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs font-bold transition ${
+            className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-[13px] font-extrabold transition ${
               activeTab === 'items'
-                ? 'bg-white/15 text-white shadow-sm ring-1 ring-white/20'
-                : 'text-slate-300 hover:text-white'
+                ? 'bg-amber-400/25 text-white shadow-sm ring-1 ring-amber-300/70'
+                : 'text-slate-200 hover:bg-white/10 hover:text-white'
             }`}
           >
-            <Swords className="h-3.5 w-3.5 text-[#F0D598]" />
+            <Swords className="h-4 w-4 text-amber-300" />
             实时出装
           </button>
           <button
@@ -486,18 +487,18 @@ export function TacticsDrawer({
             aria-selected={activeTab === 'tracks'}
             data-testid="drawer-tab-tracks"
             onClick={() => setActiveTab('tracks')}
-            className={`relative inline-flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs font-bold transition ${
+            className={`relative inline-flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-[13px] font-extrabold transition ${
               activeTab === 'tracks'
-                ? 'bg-[#0ED3C5]/25 text-[#9DF7F0] shadow-sm ring-1 ring-[#0ED3C5]/50'
-                : 'text-slate-300 hover:text-white'
+                ? 'bg-[#0ED3C5]/30 text-white shadow-sm ring-1 ring-[#0ED3C5]/80'
+                : 'text-slate-200 hover:bg-white/10 hover:text-white'
             }`}
           >
-            <Sparkles className="h-3.5 w-3.5 text-[#0ED3C5]" />
+            <Sparkles className="h-4 w-4 text-[#0ED3C5]" />
             海克斯流派
             {state.offeredAugments.length > 0 && (
               <span
                 data-testid="tracks-offer-badge"
-                className="inline-flex h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.9)]"
+                className="inline-flex h-2.5 w-2.5 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.95)]"
               />
             )}
           </button>
@@ -612,66 +613,18 @@ export function TacticsDrawer({
               </section>
             )}
 
-            {/* Slim 1-Line Active Track & Owned Augment Mini-Icon Bar */}
-            <div className="hx-frosted-card flex items-center justify-between gap-2 px-2.5 py-2">
-              <button
-                type="button"
-                onClick={() => setActiveTab('tracks')}
-                className="flex min-w-0 flex-1 items-center gap-1.5 text-left transition hover:text-[#9DF7F0]"
-              >
-                <Sparkles className="h-3.5 w-3.5 shrink-0 text-[#0ED3C5]" />
-                <span className="truncate text-[11px] font-bold text-[#F3EFE6]">
-                  {plan.activeTrack ? plan.activeTrack.name : '智能最优'}
-                </span>
-                {state.ownedAugments.length > 0 && (
-                  <div className="flex shrink-0 items-center gap-1 pl-1">
-                    {state.ownedAugments.slice(0, 6).map((aug) => (
-                      <AugmentIconThumb
-                        key={aug.id}
-                        src={aug.iconUrl}
-                        name={aug.name}
-                        rarity={aug.rarity}
-                        size="xs"
-                      />
-                    ))}
-                  </div>
-                )}
-              </button>
-
-              {showMissingS1Prompt ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setActiveTab('tracks');
-                    setAugPickerOpen(true);
-                  }}
-                  className="shrink-0 rounded-full border border-[#0ED3C5]/45 bg-[#0ED3C5]/15 px-2 py-0.5 text-[10px] font-bold text-[#9DF7F0] transition hover:bg-[#0ED3C5]/30"
-                >
-                  + 补录海克斯
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('tracks')}
-                  className="shrink-0 text-[10px] font-semibold text-slate-300 hover:text-[#9DF7F0]"
-                >
-                  切流派 ›
-                </button>
-              )}
-            </div>
-
             {/* Grayscreen / Fountain Shopping Banner */}
             {isGrayscreen ? (
               <section
                 data-testid="grayscreen-respawn-banner"
-                className="hx-frosted-card hex-pulse-amber border-amber-400/55 bg-amber-500/15 p-2.5"
+                className="hx-frosted-card hex-pulse-amber border-amber-400/65 bg-amber-500/18 p-3"
               >
-                <div className="mb-1.5 flex items-center justify-between gap-2 text-[11px]">
+                <div className="mb-1.5 flex items-center justify-between gap-2 text-xs">
                   <span className="inline-flex items-center gap-1 font-extrabold text-amber-100">
                     <Clock className="h-3.5 w-3.5 text-amber-300" />
                     灰屏买装 · 复活 {Math.ceil(state.board.respawnTimer ?? 0)}s
                   </span>
-                  <span className="font-mono font-bold tabular-nums text-[#F0D598]">
+                  <span className="font-mono font-extrabold tabular-nums text-amber-300">
                     {plan.shoppingPlan.remainingGoldToFinish === 0
                       ? '金币已够直出成装'
                       : `还差 ${plan.shoppingPlan.remainingGoldToFinish}G`}
@@ -688,59 +641,65 @@ export function TacticsDrawer({
                         key={item.id}
                         type="button"
                         onClick={() => onToggleOwnedItem?.(item.id)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-amber-400/45 bg-amber-500/20 px-2 py-0.5 text-[11px] font-semibold text-amber-100 hover:bg-amber-500/30"
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300/60 bg-amber-500/25 px-2.5 py-1 text-xs font-bold text-amber-100 hover:bg-amber-500/35"
                       >
-                        <img
-                          src={item.iconUrl}
-                          alt={item.name}
-                          className="h-4 w-4 rounded object-cover"
+                        <ItemIcon
+                          itemId={item.id}
+                          name={item.name}
+                          iconUrl={item.iconUrl}
+                          className="h-5 w-5 rounded"
                         />
                         <span>{item.name}</span>
-                        <span className="font-mono text-[10px] text-[#F0D598]">{item.gold}G</span>
+                        <span className="font-mono text-xs font-extrabold text-amber-300">
+                          {item.gold}G
+                        </span>
                       </button>
                     ))}
                   </div>
                 )}
 
-                <p className="text-[11px] leading-snug text-amber-100/90">
+                <p className="text-[13px] font-bold leading-snug text-amber-100">
                   {plan.shoppingPlan.rationale}
                 </p>
               </section>
             ) : (
-              <section className="hx-frosted-card p-2.5">
-                <div className="mb-1 flex items-center justify-between text-[11px]">
-                  <span className="inline-flex items-center gap-1 font-bold text-[#F0D598]">
+              <section className="hx-frosted-card p-3">
+                <div className="mb-1.5 flex items-center justify-between text-xs">
+                  <span className="inline-flex items-center gap-1 font-extrabold text-amber-300">
                     <ShoppingBag className="h-3.5 w-3.5" />
                     泉水立购
                   </span>
-                  <span className="inline-flex items-center gap-1 font-mono font-bold tabular-nums text-[#F0D598]">
-                    <Coins className="h-3 w-3" />
+                  <span className="inline-flex items-center gap-1 font-mono font-extrabold tabular-nums text-amber-300">
+                    <Coins className="h-3.5 w-3.5" />
                     {plan.shoppingPlan.remainingGoldToFinish === 0
                       ? '金币已够直出成装'
                       : `还差 ${plan.shoppingPlan.remainingGoldToFinish}G`}
                   </span>
                 </div>
                 {plan.shoppingPlan.immediateBuys.length > 0 && (
-                  <div className="mb-1 flex flex-wrap gap-1.5">
+                  <div className="mb-1.5 flex flex-wrap gap-1.5">
                     {plan.shoppingPlan.immediateBuys.map((item) => (
                       <button
                         key={item.id}
                         type="button"
                         onClick={() => onToggleOwnedItem?.(item.id)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-amber-400/35 bg-amber-500/15 px-2 py-0.5 text-[11px] font-semibold text-amber-100 hover:bg-amber-500/25"
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300/45 bg-amber-500/20 px-2.5 py-1 text-xs font-bold text-amber-100 hover:bg-amber-500/30"
                       >
-                        <img
-                          src={item.iconUrl}
-                          alt={item.name}
-                          className="h-4 w-4 rounded object-cover"
+                        <ItemIcon
+                          itemId={item.id}
+                          name={item.name}
+                          iconUrl={item.iconUrl}
+                          className="h-5 w-5 rounded"
                         />
                         <span>{item.name}</span>
-                        <span className="font-mono text-[10px] text-[#F0D598]">{item.gold}G</span>
+                        <span className="font-mono text-xs font-extrabold text-amber-300">
+                          {item.gold}G
+                        </span>
                       </button>
                     ))}
                   </div>
                 )}
-                <p className="line-clamp-1 text-[11px] text-slate-300">
+                <p className="line-clamp-2 text-xs font-bold text-slate-100">
                   {plan.shoppingPlan.rationale}
                 </p>
               </section>
@@ -768,10 +727,11 @@ export function TacticsDrawer({
                               : 'border-white/15 bg-white/[0.05] text-slate-100 hover:border-[#0ED3C5]/50'
                           }`}
                         >
-                          <img
-                            src={item.iconUrl}
-                            alt={item.name}
-                            className="h-4 w-4 rounded object-cover"
+                          <ItemIcon
+                            itemId={item.id}
+                            name={item.name}
+                            iconUrl={item.iconUrl}
+                            className="h-4 w-4 rounded"
                           />
                           <span>{item.name}</span>
                         </button>
@@ -798,10 +758,11 @@ export function TacticsDrawer({
                               : 'border-[#F0D598]/30 bg-[#F0D598]/10 text-[#F3EFE6]'
                           }`}
                         >
-                          <img
-                            src={boot.iconUrl}
-                            alt={boot.name}
-                            className="h-4 w-4 rounded object-cover"
+                          <ItemIcon
+                            itemId={boot.id}
+                            name={boot.name}
+                            iconUrl={boot.iconUrl}
+                            className="h-4 w-4 rounded"
                           />
                           <span>{boot.name}</span>
                         </button>
@@ -828,10 +789,11 @@ export function TacticsDrawer({
                           : 'border-white/15 bg-white/[0.05] text-slate-200'
                       }`}
                     >
-                      <img
-                        src={boot.iconUrl}
-                        alt={boot.name}
-                        className="h-4 w-4 rounded object-cover"
+                      <ItemIcon
+                        itemId={boot.id}
+                        name={boot.name}
+                        iconUrl={boot.iconUrl}
+                        className="h-4 w-4 rounded"
                       />
                       <span>{boot.name}</span>
                     </button>
@@ -840,12 +802,85 @@ export function TacticsDrawer({
               )
             )}
 
-            {/* Core 3 Items + Build Phase Label + Pure Flex Items */}
-            <section className="hx-frosted-card p-2.5">
-              <div className="mb-2 flex items-center justify-between gap-2">
-                <span className="text-[11px] font-bold text-[#F3EFE6]">核心三件套</span>
+            {/* Prominent High-Contrast Augment x Track Synergy Driver Banner */}
+            <section
+              data-testid="synergy-driver-banner"
+              className="hx-frosted-card border-[#0ED3C5]/55 bg-gradient-to-br from-[#0ED3C5]/18 via-[#0A101E]/90 to-amber-500/12 p-3"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('tracks')}
+                  className="flex min-w-0 flex-1 items-center gap-1.5 text-left transition hover:text-cyan-200"
+                >
+                  <Sparkles className="h-4 w-4 shrink-0 text-[#0ED3C5]" />
+                  <span className="hud-text-shadow truncate text-[13px] sm:text-sm font-extrabold text-white">
+                    ✨ 海克斯 × 流派驱动
+                  </span>
+                </button>
+                {showMissingS1Prompt ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveTab('tracks');
+                      setAugPickerOpen(true);
+                    }}
+                    className="shrink-0 rounded-full border border-[#0ED3C5]/60 bg-[#0ED3C5]/20 px-2.5 py-0.5 text-xs font-extrabold text-cyan-100 transition hover:bg-[#0ED3C5]/35"
+                  >
+                    + 补录海克斯
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('tracks')}
+                    className="shrink-0 text-xs font-bold text-cyan-200 hover:text-white"
+                  >
+                    切流派 ›
+                  </button>
+                )}
+              </div>
+
+              <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                <span className="rounded-md border border-[#0ED3C5]/50 bg-[#0ED3C5]/20 px-2 py-0.5 text-xs font-extrabold text-cyan-100">
+                  流派：{plan.activeTrack ? plan.activeTrack.name : '智能最优'}
+                </span>
+                {state.ownedAugments.length > 0 ? (
+                  state.ownedAugments.slice(0, 4).map((aug) => (
+                    <span
+                      key={aug.id}
+                      className="inline-flex items-center gap-1 rounded-md border border-emerald-400/60 bg-emerald-500/20 px-2 py-0.5 text-xs font-extrabold text-emerald-100"
+                    >
+                      <AugmentIconThumb
+                        src={aug.iconUrl}
+                        name={aug.name}
+                        rarity={aug.rarity}
+                        size="xs"
+                      />
+                      <span>已拿：{aug.name}</span>
+                    </span>
+                  ))
+                ) : (
+                  <span className="text-xs font-semibold text-slate-200">
+                    尚未锁定海克斯 · 选牌后自动联动
+                  </span>
+                )}
+              </div>
+
+              {plan.buildPhaseLabel && (
+                <p className="hud-text-shadow mt-1.5 text-xs font-bold leading-snug text-amber-200">
+                  {plan.buildPhaseLabel}
+                </p>
+              )}
+            </section>
+
+            {/* Core 3 Items + Pure Flex Items */}
+            <section className="hx-frosted-card p-3">
+              <div className="mb-2.5 flex items-center justify-between gap-2">
+                <span className="hud-text-shadow text-[13px] sm:text-sm font-extrabold text-white">
+                  核心三件套
+                </span>
                 {plan.buildPhaseLabel && (
-                  <span className="truncate rounded-full border border-[#0ED3C5]/35 bg-[#0ED3C5]/15 px-2 py-0.5 text-[10px] font-semibold text-[#9DF7F0]">
+                  <span className="truncate rounded-full border border-amber-300/50 bg-amber-500/20 px-2.5 py-0.5 text-xs font-extrabold text-amber-200">
                     {plan.buildPhaseLabel}
                   </span>
                 )}
@@ -859,27 +894,30 @@ export function TacticsDrawer({
                       key={item.id}
                       type="button"
                       onClick={() => onToggleOwnedItem?.(item.id)}
-                      className={`relative flex flex-col items-center gap-1 rounded-xl border p-2 text-center transition ${
+                      className={`relative flex flex-col items-center gap-1.5 rounded-xl border p-2 text-center transition ${
                         owned
-                          ? 'border-emerald-400/70 bg-emerald-500/15'
-                          : 'border-white/12 bg-white/[0.04] hover:border-white/25'
+                          ? 'border-emerald-400/80 bg-emerald-500/20'
+                          : 'border-amber-300/35 bg-white/[0.06] hover:border-amber-300/70'
                       }`}
                     >
-                      <span className="text-[9px] font-bold text-slate-300">#{idx + 1}</span>
+                      <span className="text-xs font-extrabold text-slate-200">#{idx + 1}</span>
                       {owned && (
                         <span className="absolute top-1.5 right-1.5 inline-flex h-4 w-4 items-center justify-center rounded-full bg-emerald-400 text-[#05101C]">
                           <Check className="h-2.5 w-2.5 stroke-[3]" />
                         </span>
                       )}
-                      <img
-                        src={item.iconUrl}
-                        alt={item.name}
-                        className="h-9 w-9 rounded-lg border border-white/15 object-cover shadow"
+                      <ItemIcon
+                        itemId={item.id}
+                        name={item.name}
+                        iconUrl={item.iconUrl}
+                        className={`h-10 w-10 rounded-lg border-2 shadow-md ${
+                          owned ? 'border-emerald-400' : 'border-amber-300/80'
+                        }`}
                       />
-                      <span className="line-clamp-1 text-[11px] font-semibold text-[#F3EFE6]">
+                      <span className="hud-text-shadow line-clamp-1 text-[13px] sm:text-sm font-extrabold text-white">
                         {item.name}
                       </span>
-                      <span className="font-mono text-[10px] font-bold tabular-nums text-[#F0D598]">
+                      <span className="font-mono text-xs font-extrabold tabular-nums text-amber-300">
                         {item.gold}G
                       </span>
                     </button>
@@ -888,8 +926,8 @@ export function TacticsDrawer({
               </div>
 
               {plan.flexItems.length > 0 && (
-                <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-white/10 pt-2">
-                  <span className="text-[10px] font-semibold text-slate-300">备选</span>
+                <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-white/15 pt-2.5">
+                  <span className="text-xs font-extrabold text-slate-200">备选</span>
                   {plan.flexItems.slice(0, 4).map((item) => {
                     const owned = ownedItemIds.has(item.id);
                     return (
@@ -897,16 +935,17 @@ export function TacticsDrawer({
                         key={item.id}
                         type="button"
                         onClick={() => onToggleOwnedItem?.(item.id)}
-                        className={`inline-flex items-center gap-1 rounded-lg border px-1.5 py-0.5 text-[11px] font-medium transition ${
+                        className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-xs font-bold transition ${
                           owned
-                            ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-100'
-                            : 'border-white/12 bg-white/[0.04] text-slate-200 hover:border-white/25'
+                            ? 'border-emerald-400/70 bg-emerald-500/20 text-emerald-100'
+                            : 'border-white/20 bg-white/[0.06] text-slate-100 hover:border-white/35'
                         }`}
                       >
-                        <img
-                          src={item.iconUrl}
-                          alt={item.name}
-                          className="h-4 w-4 rounded object-cover"
+                        <ItemIcon
+                          itemId={item.id}
+                          name={item.name}
+                          iconUrl={item.iconUrl}
+                          className="h-5 w-5 rounded"
                         />
                         <span>{item.name}</span>
                       </button>
@@ -1099,34 +1138,62 @@ export function TacticsDrawer({
               )}
             </section>
 
-            {/* Current Offered Cards Quick-Lock Strip */}
-            {plan.scoredCards.length > 0 && (
-              <section className="hx-frosted-card border-[#0ED3C5]/40 p-2.5">
-                <div className="mb-1.5 flex items-center justify-between text-[11px]">
-                  <span className="inline-flex items-center gap-1 font-bold text-[#9DF7F0]">
+            {/* Current Offered Cards Quick-Pick Bar (1-click lock + switch to 实时出装) */}
+            {(state.offeredAugments.length > 0 || plan.scoredCards.length > 0) && (
+              <section
+                data-testid="tracks-quick-pick-bar"
+                className="hx-frosted-card border-[#0ED3C5]/55 bg-[#0ED3C5]/10 p-3"
+              >
+                <div className="mb-2 flex items-center justify-between gap-2 text-xs">
+                  <span className="inline-flex items-center gap-1 font-extrabold text-cyan-100">
                     <Zap className="h-3.5 w-3.5 text-[#0ED3C5]" />
                     本轮候选 · 点击秒锁
                   </span>
-                  <span className="text-[10px] text-slate-300">
-                    按「{plan.activeTrack ? plan.activeTrack.name : '智能最优'}」评分
+                  <span className="text-xs font-semibold text-slate-200">
+                    按「{plan.activeTrack ? plan.activeTrack.name : '智能最优'}」
                   </span>
                 </div>
                 <div className="flex flex-wrap gap-1.5">
-                  {plan.scoredCards.map((card) => (
+                  {(plan.scoredCards.length > 0
+                    ? plan.scoredCards.map((card) => ({
+                        id: card.augmentId,
+                        name: card.name,
+                        rarity: card.rarity,
+                        iconUrl: card.iconUrl,
+                        score: card.score as number | null,
+                      }))
+                    : state.offeredAugments.map((augId) => {
+                        const found = catalog.augments.find((a) => a.id === augId);
+                        return {
+                          id: augId,
+                          name: found?.name ?? augId,
+                          rarity: (found?.rarity ?? 'silver') as AugmentRarity,
+                          iconUrl: found?.iconUrl,
+                          score: null as number | null,
+                        };
+                      })
+                  ).map((item) => (
                     <button
-                      key={card.augmentId}
+                      key={item.id}
                       type="button"
-                      onClick={() => onLockAugment(card.augmentId)}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-[#0ED3C5]/40 bg-[#0ED3C5]/15 px-2 py-1 text-[11px] font-bold text-white transition hover:bg-[#0ED3C5]/30"
+                      onClick={() => {
+                        onLockAugment(item.id);
+                        setActiveTab('items');
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-[#0ED3C5]/55 bg-[#0ED3C5]/20 px-2.5 py-1 text-xs font-extrabold text-white transition hover:bg-[#0ED3C5]/35"
                     >
                       <AugmentIconThumb
-                        src={card.iconUrl}
-                        name={card.name}
-                        rarity={card.rarity}
+                        src={item.iconUrl}
+                        name={item.name}
+                        rarity={item.rarity}
                         size="xs"
                       />
-                      <span>{card.name}</span>
-                      <span className="font-mono text-[10px] text-[#9DF7F0]">{card.score}</span>
+                      <span>{item.name}</span>
+                      {item.score !== null && (
+                        <span className="font-mono text-xs font-extrabold text-amber-200">
+                          {item.score}
+                        </span>
+                      )}
                     </button>
                   ))}
                 </div>
@@ -1137,16 +1204,16 @@ export function TacticsDrawer({
             <button
               type="button"
               onClick={() => onSelectTrack(null)}
-              className={`hx-frosted-card flex items-center justify-between gap-2 px-2.5 py-2 text-left ${
-                state.selectedTrackId === null ? 'border-[#0ED3C5]/60 bg-[#0ED3C5]/15' : ''
+              className={`hx-frosted-card flex items-center justify-between gap-2 px-3 py-2.5 text-left ${
+                state.selectedTrackId === null ? 'border-[#0ED3C5]/75 bg-[#0ED3C5]/20' : ''
               }`}
             >
-              <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#9DF7F0]">
-                <Cpu className="h-3.5 w-3.5 text-[#0ED3C5]" />
+              <span className="inline-flex items-center gap-1.5 text-[13px] font-extrabold text-cyan-100">
+                <Cpu className="h-4 w-4 text-[#0ED3C5]" />
                 智能最优 · 实时动态
               </span>
               {state.selectedTrackId === null && plan.activeTrack && (
-                <span className="rounded-full bg-[#0ED3C5]/25 px-2 py-0.5 font-mono text-[10px] font-bold text-[#9DF7F0]">
+                <span className="rounded-full bg-[#0ED3C5]/30 px-2 py-0.5 font-mono text-xs font-extrabold text-cyan-100">
                   {Math.round(plan.activeTrack.affinityScore)}%
                 </span>
               )}
@@ -1159,41 +1226,74 @@ export function TacticsDrawer({
                 isManuallyLocked ||
                 (state.selectedTrackId === null && plan.activeTrack?.id === t.id);
               const targetAugs = (t.targetAugments ?? []).slice(0, 5);
+              const trackCoreItems = (t.coreItemPreviews ?? []).slice(0, 3);
               return (
                 <div
                   key={t.id}
                   className={`hx-frosted-card overflow-hidden ${
                     isManuallyLocked
-                      ? 'border-[#F0D598]/65 bg-[#F0D598]/10'
+                      ? 'border-amber-300/80 ring-1 ring-amber-300/45'
                       : active
-                        ? 'border-[#0ED3C5]/55 bg-[#0ED3C5]/10'
+                        ? 'border-[#0ED3C5]/75 ring-1 ring-[#0ED3C5]/45'
                         : ''
                   }`}
                 >
                   <button
                     type="button"
                     onClick={() => onSelectTrack(t.id)}
-                    className="flex w-full items-center justify-between gap-2 p-2.5 text-left"
+                    className="flex w-full items-center justify-between gap-2 p-3 text-left"
                   >
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5">
-                        <span className="truncate text-xs font-bold text-[#F3EFE6]">{t.name}</span>
-                        <span className="shrink-0 rounded-full bg-white/10 px-1.5 py-0.5 font-mono text-[10px] font-bold tabular-nums text-[#9DF7F0]">
+                        <span className="hud-text-shadow truncate text-[13px] sm:text-sm font-extrabold text-white">
+                          {t.name}
+                        </span>
+                        <span className="shrink-0 rounded-full bg-[#0ED3C5]/20 px-2 py-0.5 font-mono text-xs font-extrabold tabular-nums text-cyan-200">
                           {Math.round(t.affinityScore)}%
                         </span>
                         {isManuallyLocked && (
-                          <span className="text-[10px] font-bold text-[#F0D598]">已锁定</span>
+                          <span className="text-xs font-extrabold text-amber-300">已锁定</span>
                         )}
                       </div>
-                      <p className="mt-0.5 truncate text-[11px] text-slate-300">
+                      <p className="mt-0.5 truncate text-xs font-bold text-slate-200">
                         {t.liveReason || t.skillPriorityNote}
                       </p>
                     </div>
                   </button>
 
+                  {/* Track Core 3 Items Strip (always visible on every track card) */}
+                  {trackCoreItems.length > 0 && (
+                    <div
+                      data-testid={`track-core-items-${t.id}`}
+                      className="border-t border-white/15 bg-black/30 px-3 py-2"
+                    >
+                      <div className="mb-1.5 text-xs font-extrabold text-amber-200">
+                        流派核心出装
+                      </div>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {trackCoreItems.map((item) => (
+                          <div
+                            key={item.id}
+                            className="flex items-center gap-1.5 rounded-lg border border-white/15 bg-white/[0.06] px-1.5 py-1"
+                          >
+                            <ItemIcon
+                              itemId={item.id}
+                              name={item.name}
+                              iconUrl={item.iconUrl}
+                              className="h-6 w-6 rounded border border-amber-300/60"
+                            />
+                            <span className="truncate text-xs font-bold text-white">
+                              {item.name}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
                   {active && targetAugs.length > 0 && (
-                    <div className="border-t border-white/10 bg-black/20 px-2.5 py-2">
-                      <div className="mb-1 text-[10px] font-semibold text-slate-300">
+                    <div className="border-t border-white/15 bg-black/25 px-3 py-2">
+                      <div className="mb-1.5 text-xs font-bold text-slate-200">
                         本流派目标海克斯（悬停/点击看效果）
                       </div>
                       <div className="flex flex-wrap gap-1.5">
@@ -1209,7 +1309,7 @@ export function TacticsDrawer({
                                     prev === aug.id ? null : aug.id,
                                   )
                                 }
-                                className={`inline-flex items-center gap-1 rounded-lg border py-0.5 pr-1.5 pl-1 text-[10px] font-semibold transition ${rarityChipStyle(
+                                className={`inline-flex items-center gap-1 rounded-lg border py-0.5 pr-2 pl-1 text-xs font-bold transition ${rarityChipStyle(
                                   aug.rarity,
                                   owned,
                                 )} ${isSelected ? 'ring-1 ring-[#0ED3C5]' : ''}`}
@@ -1220,7 +1320,7 @@ export function TacticsDrawer({
                                   rarity={aug.rarity}
                                   size="xs"
                                 />
-                                {owned && <Check className="h-2.5 w-2.5 text-emerald-300" />}
+                                {owned && <Check className="h-3 w-3 text-emerald-300" />}
                                 <span>{aug.name}</span>
                               </button>
                               {aug.desc && (
@@ -1237,8 +1337,8 @@ export function TacticsDrawer({
                         const inspected = targetAugs.find((a) => a.id === selectedTargetAugId);
                         if (!inspected?.desc) return null;
                         return (
-                          <div className="mt-1.5 rounded-lg border border-[#0ED3C5]/35 bg-black/40 px-2 py-1.5 text-[11px] leading-snug text-slate-200">
-                            <span className="font-bold text-[#9DF7F0]">{inspected.name}：</span>
+                          <div className="mt-1.5 rounded-lg border border-[#0ED3C5]/40 bg-black/45 px-2.5 py-1.5 text-xs leading-snug text-slate-100">
+                            <span className="font-bold text-cyan-200">{inspected.name}：</span>
                             {inspected.desc}
                           </div>
                         );

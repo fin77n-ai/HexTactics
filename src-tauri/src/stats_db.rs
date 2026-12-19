@@ -56,6 +56,46 @@ fn normalize_lookup_key(s: &str) -> String {
         .collect()
 }
 
+/// Normalize 6-digit ARAM/Mayhem/Arena mode-prefixed item IDs to their 4-digit base ID.
+pub fn normalize_item_base_id(item_id: &str) -> &str {
+    if item_id == "228002" {
+        return "3089";
+    }
+    if item_id.len() == 6
+        && item_id.bytes().all(|b| b.is_ascii_digit())
+        && matches!(&item_id[..2], "12" | "22" | "32" | "44" | "66" | "99")
+    {
+        return &item_id[2..];
+    }
+    item_id
+}
+
+fn fallback_item_name_zh(item_id: &str) -> Option<&'static str> {
+    match item_id {
+        "1054" => Some("多兰之盾"),
+        "1055" => Some("多兰之刃"),
+        "1056" => Some("多兰之戒"),
+        "2051" => Some("守护者号角"),
+        "3112" => Some("守护者法球"),
+        "3177" => Some("守护者之刃"),
+        "3184" => Some("守护者战锤"),
+        "2052" => Some("魄罗佳肴"),
+        "3340" => Some("侦查守卫"),
+        "2003" => Some("生命药水"),
+        "2031" => Some("复用型药水"),
+        "3172" => Some("灵风"),
+        "1001" => Some("速度之靴"),
+        "3070" => Some("女神之泪"),
+        "3802" => Some("遗失的章节"),
+        "1058" => Some("无用大棒"),
+        "1052" => Some("增幅典籍"),
+        "1026" => Some("爆裂魔杖"),
+        "1038" => Some("暴风大剑"),
+        "1036" => Some("长剑"),
+        _ => None,
+    }
+}
+
 impl StatsDb {
     pub fn load_from_root(project_root: &Path) -> Result<Self, String> {
         let data_dir = project_root.join("data");
@@ -348,17 +388,67 @@ impl StatsDb {
             .unwrap_or_default()
     }
 
-    pub fn item_icon_url(&self, item_id: &str) -> String {
-        if let Some(meta) = self.item_metadata.get(item_id) {
-            if !meta.icon.trim().is_empty() {
-                return meta.icon.clone();
+    pub fn item_name_zh(&self, item_id: &str) -> String {
+        let trimmed = item_id.trim();
+        if trimmed.is_empty() {
+            return String::new();
+        }
+        if let Some(meta) = self.item_metadata.get(trimmed) {
+            if !meta.name.trim().is_empty() {
+                return meta.name.clone();
             }
         }
-        if item_id.trim().is_empty() {
-            String::new()
-        } else {
-            format!("https://game.gtimg.cn/images/lol/act/img/item/{item_id}.png")
+        if let Some(recipe) = self.item_recipes.get(trimmed) {
+            if !recipe.name.trim().is_empty() {
+                return recipe.name.clone();
+            }
         }
+        if let Some(name) = fallback_item_name_zh(trimmed) {
+            return name.to_string();
+        }
+        let base_id = normalize_item_base_id(trimmed);
+        if base_id != trimmed {
+            if let Some(meta) = self.item_metadata.get(base_id) {
+                if !meta.name.trim().is_empty() {
+                    return meta.name.clone();
+                }
+            }
+            if let Some(recipe) = self.item_recipes.get(base_id) {
+                if !recipe.name.trim().is_empty() {
+                    return recipe.name.clone();
+                }
+            }
+            if let Some(name) = fallback_item_name_zh(base_id) {
+                return name.to_string();
+            }
+        }
+        format!("装备 #{trimmed}")
+    }
+
+    pub fn item_icon_url(&self, item_id: &str) -> String {
+        let trimmed = item_id.trim();
+        if trimmed.is_empty() {
+            return String::new();
+        }
+        let base_id = normalize_item_base_id(trimmed);
+        if let Some(meta) = self.item_metadata.get(trimmed) {
+            let icon = meta.icon.trim();
+            if !icon.is_empty() {
+                if base_id != trimmed && icon.contains("game.gtimg.cn/images/lol/act/img/item/") {
+                    return format!("https://game.gtimg.cn/images/lol/act/img/item/{base_id}.png");
+                }
+                return icon.to_string();
+            }
+        }
+        if base_id != trimmed {
+            if let Some(meta) = self.item_metadata.get(base_id) {
+                let icon = meta.icon.trim();
+                if !icon.is_empty() {
+                    return icon.to_string();
+                }
+            }
+        }
+        format!("https://game.gtimg.cn/images/lol/act/img/item/{base_id}.png")
     }
 
     pub fn empirical_aug_item_fit(&self, aug_id: &str, item_id: &str) -> f64 {
@@ -500,5 +590,59 @@ impl StatsDb {
                 other => format!("召唤师技能 #{other}"),
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn normalize_item_base_id_strips_mode_prefixes_and_maps_228002() {
+        assert_eq!(normalize_item_base_id("126697"), "6697");
+        assert_eq!(normalize_item_base_id("223089"), "3089");
+        assert_eq!(normalize_item_base_id("994403"), "4403");
+        assert_eq!(normalize_item_base_id("228002"), "3089");
+        assert_eq!(normalize_item_base_id("3089"), "3089");
+        assert_eq!(normalize_item_base_id("551234"), "551234");
+    }
+
+    #[test]
+    fn item_name_and_icon_url_handle_six_digit_and_starter_items() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("project root")
+            .to_path_buf();
+        let db = StatsDb::load_from_root(&root).expect("load StatsDb");
+
+        // 6-digit metadata & live inventory IDs rewrite gtimg URLs to 4-digit base IDs
+        assert_eq!(
+            db.item_icon_url("126697"),
+            "https://game.gtimg.cn/images/lol/act/img/item/6697.png"
+        );
+        assert_eq!(
+            db.item_icon_url("223089"),
+            "https://game.gtimg.cn/images/lol/act/img/item/3089.png"
+        );
+        assert_eq!(
+            db.item_icon_url("994403"),
+            "https://game.gtimg.cn/images/lol/act/img/item/4403.png"
+        );
+        assert_eq!(
+            db.item_icon_url("228002"),
+            "https://game.gtimg.cn/images/lol/act/img/item/3089.png"
+        );
+
+        // Starter / consumable fallback names and 4-digit gtimg icons
+        assert_eq!(db.item_name_zh("2051"), "守护者号角");
+        assert_eq!(db.item_name_zh("1054"), "多兰之盾");
+        assert_eq!(db.item_name_zh("2052"), "魄罗佳肴");
+        assert_eq!(
+            db.item_icon_url("2051"),
+            "https://game.gtimg.cn/images/lol/act/img/item/2051.png"
+        );
+        // Live 6-digit inventory ID falls back to base 4-digit item name
+        assert!(!db.item_name_zh("223089").starts_with("装备 #"));
     }
 }

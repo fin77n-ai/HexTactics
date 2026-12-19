@@ -2,10 +2,11 @@ use reqwest::blocking::Client;
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[cfg(target_os = "windows")]
@@ -566,6 +567,208 @@ impl LcuPoller {
     }
 }
 
+/// Minimal RFC 4648 standard Base64 encoder (zero external crate dependency).
+pub(crate) fn base64_encode(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((triple >> 6) & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(triple & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+/// Parse `/lol-game-data/assets/v1/items.json` into an `item_id -> iconPath` map.
+/// Also indexes 4-digit normalized base IDs for 6-digit mode-prefixed entries.
+pub fn parse_lcu_items_json(val: &Value) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    let Some(arr) = val.as_array() else {
+        return map;
+    };
+    for entry in arr {
+        let id_opt = entry
+            .get("id")
+            .and_then(|v| v.as_u64().or_else(|| v.as_i64().and_then(|i| u64::try_from(i).ok())));
+        let Some(id) = id_opt.filter(|&id| id > 0) else {
+            continue;
+        };
+        let Some(icon_path) = entry
+            .get("iconPath")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let id_str = id.to_string();
+        let icon_owned = icon_path.to_string();
+        let base_id = crate::stats_db::normalize_item_base_id(&id_str).to_string();
+        map.insert(id_str.clone(), icon_owned.clone());
+        if base_id != id_str {
+            map.entry(base_id).or_insert(icon_owned);
+        }
+    }
+    map
+}
+
+#[derive(Default)]
+struct LcuIconCache {
+    port: u16,
+    icon_paths: HashMap<String, String>,
+    data_urls: HashMap<String, String>,
+}
+
+static LCU_ICON_CACHE: OnceLock<Mutex<LcuIconCache>> = OnceLock::new();
+
+fn lcu_icon_cache() -> &'static Mutex<LcuIconCache> {
+    LCU_ICON_CACHE.get_or_init(|| Mutex::new(LcuIconCache::default()))
+}
+
+/// Fetch and cache local LCU item PNGs as `data:image/png;base64,...` data URLs.
+/// Returns whatever icons succeeded (empty map if LCU is offline) with zero panics.
+pub fn fetch_lcu_item_icons(item_ids: &[String]) -> HashMap<String, String> {
+    let mut unique_ids: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for raw in item_ids {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() && seen.insert(trimmed.to_string()) {
+            unique_ids.push(trimmed.to_string());
+        }
+    }
+    if unique_ids.is_empty() {
+        return HashMap::new();
+    }
+
+    let Some(creds) = discover_lcu_credentials() else {
+        return HashMap::new();
+    };
+
+    let Ok(client) = Client::builder()
+        .no_proxy()
+        // Loopback 127.0.0.1 only: Riot LCU uses a local self-signed certificate.
+        .danger_accept_invalid_certs(true)
+        .connect_timeout(Duration::from_millis(500))
+        .timeout(Duration::from_millis(3500))
+        .build()
+    else {
+        return HashMap::new();
+    };
+
+    let scheme = if creds.protocol == "http" {
+        "http"
+    } else {
+        "https"
+    };
+
+    let needs_index = {
+        let Ok(cache) = lcu_icon_cache().lock() else {
+            return HashMap::new();
+        };
+        cache.port != creds.port || cache.icon_paths.is_empty()
+    };
+
+    if needs_index {
+        let items_url = format!("{scheme}://127.0.0.1:{}/lol-game-data/assets/v1/items.json", creds.port);
+        if let Ok(resp) = client
+            .get(&items_url)
+            .basic_auth("riot", Some(&creds.password))
+            .send()
+        {
+            if resp.status().is_success() {
+                if let Ok(val) = resp.json::<Value>() {
+                    let parsed = parse_lcu_items_json(&val);
+                    if !parsed.is_empty() {
+                        if let Ok(mut cache) = lcu_icon_cache().lock() {
+                            if cache.port != creds.port {
+                                cache.data_urls.clear();
+                            }
+                            cache.port = creds.port;
+                            cache.icon_paths = parsed;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut result = HashMap::new();
+    let mut to_fetch: Vec<(String, String)> = Vec::new();
+    {
+        let Ok(cache) = lcu_icon_cache().lock() else {
+            return result;
+        };
+        for id in &unique_ids {
+            if let Some(cached) = cache.data_urls.get(id) {
+                result.insert(id.clone(), cached.clone());
+                continue;
+            }
+            let base_id = crate::stats_db::normalize_item_base_id(id);
+            let path_opt = cache
+                .icon_paths
+                .get(id)
+                .or_else(|| cache.icon_paths.get(base_id));
+            if let Some(path) = path_opt {
+                to_fetch.push((id.clone(), path.clone()));
+            }
+        }
+    }
+
+    let mut newly_fetched: Vec<(String, String)> = Vec::new();
+    for (id, icon_path) in to_fetch {
+        let normalized_path = if icon_path.starts_with('/') {
+            icon_path
+        } else {
+            format!("/{icon_path}")
+        };
+        let url = format!("{scheme}://127.0.0.1:{}{normalized_path}", creds.port);
+        let Ok(resp) = client
+            .get(&url)
+            .basic_auth("riot", Some(&creds.password))
+            .send()
+        else {
+            continue;
+        };
+        if !resp.status().is_success() {
+            continue;
+        }
+        let Ok(bytes) = resp.bytes() else {
+            continue;
+        };
+        if bytes.is_empty() {
+            continue;
+        }
+        let data_url = format!("data:image/png;base64,{}", base64_encode(&bytes));
+        result.insert(id.clone(), data_url.clone());
+        newly_fetched.push((id, data_url));
+    }
+
+    if !newly_fetched.is_empty() {
+        if let Ok(mut cache) = lcu_icon_cache().lock() {
+            if cache.port == creds.port {
+                for (id, data_url) in newly_fetched {
+                    cache.data_urls.insert(id, data_url);
+                }
+            }
+        }
+    }
+
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -747,5 +950,42 @@ mod tests {
         assert_eq!(found.protocol, "https");
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn base64_encode_matches_rfc4648_test_vectors() {
+        assert_eq!(base64_encode(b""), "");
+        assert_eq!(base64_encode(b"f"), "Zg==");
+        assert_eq!(base64_encode(b"fo"), "Zm8=");
+        assert_eq!(base64_encode(b"foo"), "Zm9v");
+        assert_eq!(base64_encode(b"foob"), "Zm9vYg==");
+        assert_eq!(base64_encode(b"fooba"), "Zm9vYmE=");
+        assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
+        assert_eq!(base64_encode(&[0x89, 0x50, 0x4e, 0x47]), "iVBORw==");
+    }
+
+    #[test]
+    fn parse_lcu_items_json_indexes_exact_and_normalized_base_ids() {
+        let payload = serde_json::json!([
+            { "id": 2510, "iconPath": "/lol-game-data/assets/ASSETS/Items/Icons2D/2510_DuskAndDawn.png" },
+            { "id": 126697, "iconPath": "/lol-game-data/assets/ASSETS/Items/Icons2D/6697_Hubris.png" },
+            { "id": 0, "iconPath": "/lol-game-data/assets/ASSETS/Items/Icons2D/0.png" },
+            { "id": 3089, "iconPath": "" }
+        ]);
+        let map = parse_lcu_items_json(&payload);
+        assert_eq!(
+            map.get("2510").map(String::as_str),
+            Some("/lol-game-data/assets/ASSETS/Items/Icons2D/2510_DuskAndDawn.png")
+        );
+        assert_eq!(
+            map.get("126697").map(String::as_str),
+            Some("/lol-game-data/assets/ASSETS/Items/Icons2D/6697_Hubris.png")
+        );
+        assert_eq!(
+            map.get("6697").map(String::as_str),
+            Some("/lol-game-data/assets/ASSETS/Items/Icons2D/6697_Hubris.png")
+        );
+        assert!(!map.contains_key("0"));
+        assert!(!map.contains_key("3089"));
     }
 }

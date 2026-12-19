@@ -173,11 +173,20 @@ function computeHeartsteelAdvice(st: PreviewState): HeartsteelAdviceView {
   };
 }
 
+function fallbackItemIconUrl(id: string): string {
+  const trimmed = id.trim();
+  const base4 =
+    trimmed === '228002'
+      ? '3089'
+      : trimmed.replace(/^(?:12|22|32|44|66|99)(\d{4})$/, '$1');
+  return `https://game.gtimg.cn/images/lol/act/img/item/${base4}.png`;
+}
+
 function itemSlot(id: string): ItemSlotView {
   const item = ITEM_MAP.get(id);
   return item
     ? { id: item.id, name: item.name, iconUrl: item.iconUrl, gold: item.gold }
-    : { id, name: `装备 ${id}`, iconUrl: '', gold: 1000 };
+    : { id, name: `装备 ${id}`, iconUrl: fallbackItemIconUrl(id), gold: 1000 };
 }
 
 function ownedAugView(id: string): OwnedAugmentView {

@@ -180,6 +180,15 @@ fn cmd_export_roi_diagnostic() -> Result<RoiDiagnosticResult, String> {
 }
 
 #[tauri::command]
+async fn cmd_get_lcu_item_icons(
+    item_ids: Vec<String>,
+) -> Result<std::collections::HashMap<String, String>, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::lcu::fetch_lcu_item_icons(&item_ids))
+        .await
+        .map_err(|e| format!("LCU item icon task failed: {e}"))
+}
+
+#[tauri::command]
 fn cmd_dispatch_session(
     app: AppHandle,
     runtime: State<'_, SharedRuntime>,
@@ -494,6 +503,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             cmd_get_session,
             cmd_get_catalog,
+            cmd_get_lcu_item_icons,
             cmd_dispatch_session,
             cmd_export_roi_diagnostic
         ])
