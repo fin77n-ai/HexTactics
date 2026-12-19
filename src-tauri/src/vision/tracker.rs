@@ -90,28 +90,35 @@ pub fn peak_border_rgb(img: &RgbaImage, rect: PixelRect) -> (u8, u8, u8) {
 
 pub fn classify_tier(rgb: (u8, u8, u8)) -> Option<AugmentRarity> {
     let (r, g, b) = (rgb.0 as i32, rgb.1 as i32, rgb.2 as i32);
+    let luma = 0.299 * (r as f64) + 0.587 * (g as f64) + 0.114 * (b as f64);
     let is_neutral_gray = (r - g).abs() <= 16 && (g - b).abs() <= 16 && (r - b).abs() <= 16;
+
+    // Bright cool-white Silver (e.g. hovered Silver border RGB ~(222, 238, 248))
+    if luma >= 175.0 && b >= r && (b - r) <= 35 && (g - r).abs() <= 28 && r >= 155 {
+        return Some(AugmentRarity::Silver);
+    }
     // Prismatic: purple/magenta dominance OR CN ARAM Mayhem HDR ice-blue/cyan-violet shimmer
     if (b >= 160 && (b - g) >= 35 && r >= 120)
         || (b >= 175 && (r >= 95 || g >= 150) && b >= r && !is_neutral_gray)
     {
         return Some(AugmentRarity::Prismatic);
     }
-    // Gold: saturated gold (R - B >= 65) OR real CN bright champagne-gold border (RGB ~247,239,218)
+    // Gold: saturated gold (R - B >= 65), warm gold (R > B + 28), OR CN bright champagne-gold border
     if (r >= 165 && (r - b) >= 65 && g >= 120)
         || (r >= 205 && g >= 190 && (r - b) >= 20 && r >= g && g > b)
+        || (r > b + 28 && r >= 140 && g >= 110)
     {
         return Some(AugmentRarity::Gold);
     }
-    // Silver: cool neutral/bright white-silver metallic border (RGB ~160..255)
-    // Require tight RGB neutrality + high luma so icy blue bridge pixels (B >> R) never classify as Silver.
-    let luma = 0.299 * (r as f64) + 0.587 * (g as f64) + 0.114 * (b as f64);
-    if r >= 130
+    // Silver: neutral bright metallic OR unhovered cool-slate Silver border (RGB ~(78,97,142)..(96,128,172))
+    // Rejects icy blue bridge pixels where B - R > 85.
+    if (r >= 130
         && g >= 135
         && b >= 135
         && (b - r).abs() <= 30
         && (g - r).abs() <= 28
-        && luma >= 145.0
+        && luma >= 145.0)
+        || (luma >= 72.0 && g >= r - 8 && b >= g - 8 && (b - r) <= 85 && (b - r) >= -15)
     {
         return Some(AugmentRarity::Silver);
     }
@@ -131,11 +138,12 @@ pub fn has_card_backdrop_contrast(
 }
 
 /// Physics-backed real card presence gate:
-/// 1. Lower dark card body (`y = 0.70..0.88`, `x = 0.12..0.88` inside `card_rect`) must be a
-///    flat dark charcoal/deep-navy interior (`mean_luma <= 72.0`, spatial `luma_stddev <= 14.0`,
-///    and `mean_b - mean_r <= 95.0` — rejecting textured icy Howling Abyss bridge stone/snow).
-/// 2. Title box must contain bright white title glyph peaks (`p95_luma >= 130.0` and
-///    `p95_luma - dark_body_mean_luma >= 38.0`).
+/// 1. Card body (`y = 0.42..0.88`, `x = 0.10..0.90` inside `card_rect`) must have a dark matte
+///    background (`body_p30_luma <= 105.0`, immune to bright description text/glow) and
+///    `body_mean_b_minus_r <= 120.0` (rejecting icy Howling Abyss bridge stone/snow where B - R ~152..171).
+/// 2. Title box must have a dark matte strip (`title_p25_luma <= 108.0`), bright white title
+///    glyph peaks (`title_p95_luma >= 132.0`), and strong contrast
+///    `(title_p95_luma - title_p25_luma.min(body_p30_luma)) >= 42.0`.
 /// 3. Border-to-title backdrop contrast must hold.
 pub fn is_real_card_present(
     img: &RgbaImage,
@@ -143,22 +151,25 @@ pub fn is_real_card_present(
     tier_rect: PixelRect,
     title_rect: PixelRect,
 ) -> bool {
-    if !has_card_backdrop_contrast(img, tier_rect, title_rect) {
-        return false;
-    }
     if img.width() == 0 || img.height() == 0 || card_rect.w == 0 || card_rect.h == 0 {
         return false;
     }
 
-    // 1. Sample lower dark body: relative x = 0.12..0.88, y = 0.70..0.88 inside card_rect
+    let (br, bg, bb) = peak_border_rgb(img, tier_rect);
+    let border_peak_luma = 0.299 * (br as f64) + 0.587 * (bg as f64) + 0.114 * (bb as f64);
+    if border_peak_luma < 65.0 {
+        return false;
+    }
+
+    // 1. Sample card body: relative x = 0.10..0.90, y = 0.42..0.88 inside card_rect
     let body_x0 = (card_rect.x.max(0) as u32)
-        .saturating_add(((card_rect.w as f64) * 0.12) as u32)
+        .saturating_add(((card_rect.w as f64) * 0.10) as u32)
         .min(img.width());
     let body_x1 = (card_rect.x.max(0) as u32)
-        .saturating_add(((card_rect.w as f64) * 0.88) as u32)
+        .saturating_add(((card_rect.w as f64) * 0.90) as u32)
         .min(img.width());
     let body_y0 = (card_rect.y.max(0) as u32)
-        .saturating_add(((card_rect.h as f64) * 0.70) as u32)
+        .saturating_add(((card_rect.h as f64) * 0.42) as u32)
         .min(img.height());
     let body_y1 = (card_rect.y.max(0) as u32)
         .saturating_add(((card_rect.h as f64) * 0.88) as u32)
@@ -168,13 +179,11 @@ pub fn is_real_card_present(
         return false;
     }
 
-    let step_x = ((body_x1 - body_x0) / 20).max(1);
-    let step_y = ((body_y1 - body_y0) / 10).max(1);
+    let step_x = ((body_x1 - body_x0) / 24).max(1);
+    let step_y = ((body_y1 - body_y0) / 16).max(1);
     let mut r_sum = 0.0f64;
     let mut b_sum = 0.0f64;
-    let mut luma_sum = 0.0f64;
-    let mut luma_sq_sum = 0.0f64;
-    let mut cnt = 0u64;
+    let mut body_lumas = Vec::with_capacity(450);
 
     let mut y = body_y0;
     while y < body_y1 {
@@ -187,28 +196,25 @@ pub fn is_real_card_present(
             let luma = 0.299 * r + 0.587 * g + 0.114 * b;
             r_sum += r;
             b_sum += b;
-            luma_sum += luma;
-            luma_sq_sum += luma * luma;
-            cnt += 1;
+            body_lumas.push(luma);
             x += step_x;
         }
         y += step_y;
     }
-    if cnt == 0 {
+    if body_lumas.is_empty() {
         return false;
     }
 
-    let n = cnt as f64;
-    let mean_luma = luma_sum / n;
-    let variance = (luma_sq_sum / n - mean_luma * mean_luma).max(0.0);
-    let luma_stddev = variance.sqrt();
-    let mean_b_minus_r = (b_sum - r_sum) / n;
+    body_lumas.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let p30_idx = ((body_lumas.len() - 1) * 30) / 100;
+    let body_p30_luma = body_lumas[p30_idx];
+    let body_mean_b_minus_r = (b_sum - r_sum) / (body_lumas.len() as f64);
 
-    if mean_luma > 72.0 || luma_stddev > 14.0 || mean_b_minus_r > 95.0 {
+    if body_p30_luma > 105.0 || body_mean_b_minus_r > 120.0 {
         return false;
     }
 
-    // 2. Sample title_box for bright white title glyph peak (p95 luma)
+    // 2. Sample title_box for dark matte strip (p25) and bright white title glyph peak (p95)
     let tx0 = (title_rect.x.max(0) as u32).min(img.width());
     let ty0 = (title_rect.y.max(0) as u32).min(img.height());
     let tx1 = tx0.saturating_add(title_rect.w).min(img.width());
@@ -235,10 +241,16 @@ pub fn is_real_card_present(
         return false;
     }
     title_lumas.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let p25_idx = ((title_lumas.len() - 1) * 25) / 100;
     let p95_idx = ((title_lumas.len() - 1) * 95) / 100;
-    let p95_luma = title_lumas[p95_idx];
+    let title_p25_luma = title_lumas[p25_idx];
+    let title_p95_luma = title_lumas[p95_idx];
 
-    p95_luma >= 130.0 && (p95_luma - mean_luma) >= 38.0
+    let dark_floor = title_p25_luma.min(body_p30_luma);
+    title_p25_luma <= 108.0
+        && title_p95_luma >= 132.0
+        && (title_p95_luma - dark_floor) >= 42.0
+        && (border_peak_luma - dark_floor) >= 12.0
 }
 
 pub type LayoutCandidates = Vec<(&'static str, Vec<Option<AugmentRarity>>)>;
@@ -252,57 +264,41 @@ pub fn detect_candidate_layouts(
     let win_w = frame.width();
     let win_h = frame.height();
 
-    let tiers_4: Vec<Option<AugmentRarity>> = roi
-        .layouts
-        .get("cards_4")
-        .map(|slots| {
-            slots
-                .iter()
-                .map(|s| {
-                    let card_rect = convert_norm_rect(&s.card_box, win_w, win_h);
-                    let tier_rect = convert_norm_rect(&s.tier_box, win_w, win_h);
-                    let title_rect = convert_norm_rect(&s.title_box, win_w, win_h);
-                    classify_tier(peak_border_rgb(frame, tier_rect))
-                        .filter(|_| is_real_card_present(frame, card_rect, tier_rect, title_rect))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let eval_layout = |key: &str| -> (Vec<Option<AugmentRarity>>, usize) {
+        let Some(slots) = roi.layouts.get(key) else {
+            return (Vec::new(), 0);
+        };
+        let mut present_flags = Vec::with_capacity(slots.len());
+        let mut tiers = Vec::with_capacity(slots.len());
+        for s in slots {
+            let card_rect = convert_norm_rect(&s.card_box, win_w, win_h);
+            let tier_rect = convert_norm_rect(&s.tier_box, win_w, win_h);
+            let title_rect = convert_norm_rect(&s.title_box, win_w, win_h);
+            let present = is_real_card_present(frame, card_rect, tier_rect, title_rect);
+            present_flags.push(present);
+            let tier = if present {
+                classify_tier(peak_border_rgb(frame, tier_rect))
+            } else {
+                None
+            };
+            tiers.push(tier);
+        }
+        let present_count = present_flags.iter().filter(|&&p| p).count();
+        if present_count >= 2 {
+            for (tier, &present) in tiers.iter_mut().zip(present_flags.iter()) {
+                if present && tier.is_none() {
+                    *tier = Some(AugmentRarity::Silver);
+                }
+            }
+        }
+        (tiers, present_count)
+    };
 
-    let tiers_3: Vec<Option<AugmentRarity>> = roi
-        .layouts
-        .get("cards_3")
-        .map(|slots| {
-            slots
-                .iter()
-                .map(|s| {
-                    let card_rect = convert_norm_rect(&s.card_box, win_w, win_h);
-                    let tier_rect = convert_norm_rect(&s.tier_box, win_w, win_h);
-                    let title_rect = convert_norm_rect(&s.title_box, win_w, win_h);
-                    classify_tier(peak_border_rgb(frame, tier_rect))
-                        .filter(|_| is_real_card_present(frame, card_rect, tier_rect, title_rect))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let (tiers_4, contrast_4) = eval_layout("cards_4");
+    let (tiers_3, _contrast_3) = eval_layout("cards_3");
 
     let known_4 = tiers_4.iter().filter(|t| t.is_some()).count();
     let known_3 = tiers_3.iter().filter(|t| t.is_some()).count();
-    let contrast_4 = roi
-        .layouts
-        .get("cards_4")
-        .map(|slots| {
-            slots
-                .iter()
-                .filter(|s| {
-                    let card_rect = convert_norm_rect(&s.card_box, win_w, win_h);
-                    let tier_rect = convert_norm_rect(&s.tier_box, win_w, win_h);
-                    let title_rect = convert_norm_rect(&s.title_box, win_w, win_h);
-                    is_real_card_present(frame, card_rect, tier_rect, title_rect)
-                })
-                .count()
-        })
-        .unwrap_or(0);
     let cards_4_viable = known_4 >= 3 || (known_4 >= 2 && contrast_4 >= 3);
 
     // Idle battle screen gate: neither 4-card nor 3-card metallic borders are present
@@ -1736,5 +1732,69 @@ mod tests {
             }
             other => panic!("Expected 3-card CardOffer after cursor occlusion clears, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn real_card_with_bright_description_text_and_unhovered_silver_border_passes_gate() {
+        let root = project_root();
+        let mut roi_loader =
+            HotRoiLoader::load(root.join("config").join("rois.json")).expect("rois.json");
+        let roi = roi_loader.get().clone();
+
+        // Hovered cool-white Silver & unhovered cool-slate Silver borders must classify as Silver
+        assert_eq!(classify_tier((222, 238, 248)), Some(AugmentRarity::Silver));
+        assert_eq!(classify_tier((78, 97, 142)), Some(AugmentRarity::Silver));
+        assert_eq!(classify_tier((96, 128, 172)), Some(AugmentRarity::Silver));
+
+        // Synthesize a 1920x1080 frame with 3 real-style cards:
+        // - Unhovered Silver borders (78,97,142) / (96,128,172) / (222,238,248)
+        // - Dark matte card body (28,36,54) WITH 30% bright white description text (235,235,240)
+        //   (producing mean_luma ~90 and luma_stddev ~55, which v5.1.1 falsely rejected!)
+        // - Dark title strip with bright white title glyphs (p95 >= 210)
+        let mut frame = RgbaImage::from_pixel(1920, 1080, image::Rgba([20, 35, 65, 255]));
+        let border_colors = [(78u8, 97u8, 142u8), (96, 128, 172), (222, 238, 248)];
+        for (idx, s) in roi.layouts["cards_3"].iter().enumerate() {
+            let cr = convert_norm_rect(&s.card_box, 1920, 1080);
+            let tr = convert_norm_rect(&s.tier_box, 1920, 1080);
+            let tir = convert_norm_rect(&s.title_box, 1920, 1080);
+            for dy in 0..cr.h {
+                for dx in 0..cr.w {
+                    // 30% bright white description text lines inside card body
+                    let is_desc_text = dy > (cr.h * 45) / 100 && (dy % 10 < 3) && (dx % 4 < 3);
+                    let px = if is_desc_text {
+                        image::Rgba([235, 235, 240, 255])
+                    } else {
+                        image::Rgba([28, 36, 54, 255])
+                    };
+                    frame.put_pixel(cr.x as u32 + dx, cr.y as u32 + dy, px);
+                }
+            }
+            let (br, bg, bb) = border_colors[idx];
+            for dy in 0..tr.h {
+                for dx in 0..tr.w {
+                    frame.put_pixel(
+                        tr.x as u32 + dx,
+                        tr.y as u32 + dy,
+                        image::Rgba([br, bg, bb, 255]),
+                    );
+                }
+            }
+            for dy in 0..tir.h {
+                for dx in 0..tir.w {
+                    let is_glyph = (dx % 6 < 2) && (dy > tir.h / 4) && (dy < (tir.h * 3) / 4);
+                    let px = if is_glyph {
+                        image::Rgba([242, 244, 248, 255])
+                    } else {
+                        image::Rgba([30, 38, 56, 255])
+                    };
+                    frame.put_pixel(tir.x as u32 + dx, tir.y as u32 + dy, px);
+                }
+            }
+        }
+
+        let candidates = detect_candidate_layouts(&frame, &roi)
+            .expect("3 real cards with bright description text & unhovered Silver borders must pass");
+        assert_eq!(candidates[0].0, "cards_3");
+        assert_eq!(candidates[0].1.iter().filter(|t| t.is_some()).count(), 3);
     }
 }
