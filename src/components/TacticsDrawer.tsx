@@ -1,395 +1,522 @@
+import {
+  AlertTriangle,
+  ChevronDown,
+  ChevronUp,
+  Coins,
+  Lock,
+  Plus,
+  Search,
+  ShoppingBag,
+  Sparkles,
+  Swords,
+  Unlock,
+} from 'lucide-react';
 import { useMemo, useState } from 'react';
-import type { StatsDb, TacticalPlan } from '../types/domain';
+import { filterAugments, filterHeroes, type RarityFilter } from '../bridge/catalogHelpers';
+import type {
+  CatalogSnapshot,
+  RatingBand,
+  SessionProjection,
+} from '../types/session';
+import { AugmentBadge, GameAvatar } from './GameIcons';
 
-interface TacticsDrawerProps {
-  plan: TacticalPlan;
-  db: StatsDb;
-  ownedAugments: string[];
-  isDead: boolean;
-  currentGold: number;
-  collapsed?: boolean;
-  byokAdvice?: string | null;
-  selectedTrackId?: string | null;
-  onSelectTrack?: (trackId: string | null) => void;
-  onSelectHero?: (heroId: string) => void;
-  onToggleCollapse?: () => void;
-  onRemoveAugment?: (augId: string) => void;
-}
+type HeroRolePill = 'all' | 't1' | 'ad' | 'ap' | 'hybrid_tank';
 
-const OPACITY_LEVELS = [
-  { alpha: 0.72, label: '72%' },
-  { alpha: 0.84, label: '84%' },
-  { alpha: 0.94, label: '94%' },
-] as const;
-
-const STAGE_STEPS: Array<{ stage: 1 | 2 | 3; short: string }> = [
-  { stage: 1, short: '阶段1 找核' },
-  { stage: 2, short: '阶段2 联动' },
-  { stage: 3, short: '阶段3 反制' },
+const HERO_ROLE_PILLS: Array<{ id: HeroRolePill; label: string }> = [
+  { id: 'all', label: '全部' },
+  { id: 't1', label: 'T1·强势' },
+  { id: 'ad', label: 'AD·物理' },
+  { id: 'ap', label: 'AP·法系' },
+  { id: 'hybrid_tank', label: '双修·坦辅' },
 ];
 
-function shortTrackLabel(name: string): string {
-  const cut = name.split('·')[0].replace(/流$/, '');
-  return cut.length > 6 ? cut.slice(0, 6) : cut;
+const AUG_RARITY_PILLS: Array<{ id: RarityFilter; label: string }> = [
+  { id: 'all', label: '全部' },
+  { id: 'prismatic', label: '棱彩' },
+  { id: 'gold', label: '黄金' },
+  { id: 'silver', label: '白银' },
+];
+
+interface TacticsDrawerProps {
+  projection: SessionProjection;
+  catalog: CatalogSnapshot;
+  collapsed?: boolean;
+  onToggleCollapse?: () => void;
+  onSelectHero: (heroId: string) => void;
+  onSetBand: (band: RatingBand) => void;
+  onSelectTrack: (trackId: string | null) => void;
+  onLockAugment: (augmentId: string) => void;
+  onRemoveAugment: (augmentId: string) => void;
+  onToggleInteractive?: () => void;
+  compactOverlay?: boolean;
 }
 
 export function TacticsDrawer({
-  plan,
-  db,
-  ownedAugments,
-  isDead,
-  currentGold,
+  projection,
+  catalog,
   collapsed = false,
-  byokAdvice = null,
-  selectedTrackId = null,
-  onSelectTrack,
-  onSelectHero,
   onToggleCollapse,
+  onSelectHero,
+  onSetBand,
+  onSelectTrack,
+  onLockAugment,
   onRemoveAugment,
+  onToggleInteractive,
+  compactOverlay = false,
 }: TacticsDrawerProps) {
-  const [opacityIdx, setOpacityIdx] = useState(1);
-  const [pickingHero, setPickingHero] = useState(false);
-  const currentOpacity = OPACITY_LEVELS[opacityIdx];
+  const { state, plan, ui } = projection;
+  const [heroPickerOpen, setHeroPickerOpen] = useState(false);
+  const [heroQuery, setHeroQuery] = useState('');
+  const [heroRolePill, setHeroRolePill] = useState<HeroRolePill>('all');
+  const [augPickerOpen, setAugPickerOpen] = useState(false);
+  const [augQuery, setAugQuery] = useState('');
+  const [augRarityPill, setAugRarityPill] = useState<RarityFilter>('all');
 
-  const heroOptions = useMemo(
-    () => Object.entries(db.heroesAll).sort((a, b) => a[1].rank - b[1].rank),
-    [db.heroesAll],
-  );
+  const filteredHeroes = useMemo(() => {
+    const roleFiltered =
+      heroRolePill === 'all'
+        ? catalog.heroes
+        : catalog.heroes.filter((h) => {
+            if (heroRolePill === 't1') return h.tier === 1;
+            if (heroRolePill === 'ad') return h.damageProfile === 'AD';
+            if (heroRolePill === 'ap') return h.damageProfile === 'AP';
+            return h.damageProfile === 'Hybrid' || h.damageProfile === 'Tank';
+          });
+    return filterHeroes(roleFiltered, heroQuery, 200);
+  }, [catalog.heroes, heroQuery, heroRolePill]);
 
-  const cycleOpacity = () => {
-    setOpacityIdx((i) => (i + 1) % OPACITY_LEVELS.length);
-  };
+  const filteredAugments = useMemo(() => {
+    const ownedSet = new Set(state.ownedAugments.map((a) => a.id));
+    return filterAugments(catalog.augments, ownedSet, augQuery, augRarityPill, 300);
+  }, [catalog.augments, state.ownedAugments, augQuery, augRarityPill]);
 
-  if (collapsed) {
-    return (
-      <button
-        type="button"
-        onClick={onToggleCollapse}
-        className="hud-text-shadow hex-slide-in flex h-[30px] min-w-[112px] cursor-pointer items-center justify-center rounded-md border border-amber-400/45 px-3 text-[13px] font-bold text-amber-100"
-        style={{ backgroundColor: `rgba(9, 14, 24, ${currentOpacity.alpha})` }}
-        data-testid="tactics-drawer-collapsed"
-      >
-        海斗参谋 [Alt+E]
-      </button>
-    );
-  }
-
-  const starterText = plan.mayhemProfile?.starterBuilds?.[0]?.join(' + ') ?? '';
-  const bootText = plan.mayhemProfile?.recommendedBoots?.[0] ?? '';
-  const spellsText = plan.mayhemProfile?.summonerSpells?.join(' / ') ?? '';
-  const skillText = plan.mayhemProfile?.skillOrder ?? '';
-  const tierText = plan.mayhemProfile ? `T${plan.mayhemProfile.mayhemTier}` : '';
-
-  const coreNames = plan.coreItemIds.map((id, idx) => ({
-    idx: idx + 1,
-    name: db.itemMetadata[id]?.name ?? id,
-  }));
-  const flexNames = plan.flexItemIds
-    .slice(0, 3)
-    .map((id) => db.itemMetadata[id]?.name ?? id);
-  const blockedNames = plan.blockedItemIds.map(
-    (id) => db.itemMetadata[id]?.name ?? id,
-  );
-
-  const buyNames = plan.shoppingPlan.recommendedBuys.map((b) => b.name).join(' + ');
-
-  // Build target augment shopping list for the active track (or OP.GG top augments in standard mode)
-  const targetAugmentChips: Array<{ id: string; name: string; isPivot: boolean; owned: boolean }> =
-    plan.lockedTrack
-      ? [
-          ...plan.lockedTrack.pivot_augment_ids.map((id) => ({
-            id,
-            name: db.augments[id]?.name ?? id,
-            isPivot: true,
-            owned: ownedAugments.includes(id),
-          })),
-          ...plan.lockedTrack.synergy_augment_ids.slice(0, 4).map((id) => ({
-            id,
-            name: db.augments[id]?.name ?? id,
-            isPivot: false,
-            owned: ownedAugments.includes(id),
-          })),
-        ]
-      : (plan.mayhemProfile?.opggTopAugmentNames ?? []).slice(0, 4).map((name, idx) => {
-          const id = plan.mayhemProfile?.opggTopAugmentIds[idx] ?? name;
-          return {
-            id,
-            name,
-            isPivot: idx === 0,
-            owned: ownedAugments.includes(id),
-          };
-        });
-
-  const activeTrackId = selectedTrackId ?? plan.lockedTrack?.id ?? null;
+  const stageMax = Math.max(4, state.stage);
 
   return (
     <aside
-      key={plan.heroId}
-      className="hud-text-shadow hex-slide-in relative w-[350px] max-h-fit select-none overflow-hidden rounded-lg border border-amber-400/40 text-zinc-100"
-      style={{ backgroundColor: `rgba(9, 14, 24, ${currentOpacity.alpha})` }}
-      data-testid="tactics-drawer"
+      className={`hex-slide-in relative w-[356px] rounded-xl border border-[#C8AA6E]/40 bg-[#090D16]/[0.96] text-[#F0E6D2] shadow-2xl ${
+        compactOverlay ? 'max-h-screen overflow-y-auto' : 'overflow-visible'
+      }`}
     >
-      {/* Animated Hextech Top Shimmer Bar */}
-      <div className="hex-shimmer-bar h-[3px] w-full" />
+      <div className="hex-shimmer-bar h-0.5 w-full rounded-t-xl" />
 
-      <div className="space-y-2.5 px-3.5 py-3">
-        {/* Header: Large 18px Hero Name + Tier + Skill Order + Hotkey Hints */}
-        <div className="flex items-start justify-between gap-2 border-b border-white/12 pb-2">
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              {onSelectHero && pickingHero ? (
-                <select
-                  value={plan.heroId}
-                  onChange={(e) => {
-                    onSelectHero(e.target.value);
-                    setPickingHero(false);
-                  }}
-                  onBlur={() => setPickingHero(false)}
-                  className="max-w-[160px] rounded border border-white/25 bg-zinc-900 px-1.5 py-0.5 text-[14px] text-white"
-                >
-                  {heroOptions.map(([id, h]) => (
-                    <option key={id} value={id}>
-                      {h.name}
-                    </option>
-                  ))}
-                </select>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => onSelectHero && setPickingHero((v) => !v)}
-                  className={`truncate text-[18px] font-extrabold tracking-tight text-white ${
-                    onSelectHero ? 'cursor-pointer hover:text-amber-200' : ''
-                  }`}
-                >
-                  {plan.heroName}
-                </button>
-              )}
-              {tierText && (
-                <span className="shrink-0 rounded bg-amber-400/25 px-1.5 py-0.5 text-[12px] font-extrabold text-amber-300">
-                  {tierText}
-                </span>
-              )}
-              {skillText && (
-                <span className="shrink-0 font-mono text-[13px] font-bold text-cyan-200">
-                  {skillText}
-                </span>
-              )}
-            </div>
-            {spellsText && (
-              <div className="mt-0.5 text-[12px] text-zinc-300">
-                召唤师技能：{spellsText}
-              </div>
-            )}
-          </div>
-
-          <div className="flex shrink-0 flex-col items-end gap-1 text-[10px] text-zinc-400">
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                onClick={cycleOpacity}
-                className="cursor-pointer rounded bg-white/10 px-1.5 py-0.5 hover:bg-white/15"
-              >
-                {currentOpacity.label}
-              </button>
-              <span className="rounded bg-white/10 px-1.5 py-0.5 text-zinc-300">Alt+H 隐</span>
-            </div>
-            <span className="rounded bg-cyan-500/20 px-1.5 py-0.5 font-semibold text-cyan-200">
-              Alt+X 切流派
-            </span>
-          </div>
-        </div>
-
-        {/* Selectable Comp Plan Bar (Standard + Top 3 Hero-Matched CompTracks) */}
-        <div className="grid grid-cols-4 gap-1">
+      {/* Header */}
+      <div className="flex items-center justify-between gap-2 border-b border-white/10 px-3 py-2.5">
+        <div className="flex min-w-0 items-center gap-2.5">
           <button
             type="button"
-            onClick={() => onSelectTrack?.(null)}
-            className={`cursor-pointer truncate rounded px-1.5 py-1 text-[11px] font-bold transition-all ${
-              activeTrackId === null
-                ? 'border border-amber-400/80 bg-amber-500/25 text-amber-100'
-                : 'border border-white/10 bg-white/5 text-zinc-400 hover:bg-white/10'
-            }`}
+            onClick={() => setHeroPickerOpen((v) => !v)}
+            className="group relative shrink-0"
+            title="点击搜索切换英雄"
           >
-            常规高胜
+            <GameAvatar src={plan.heroIconUrl} name={plan.heroName} size="md" />
+            <span className="absolute -right-1 -bottom-1 rounded bg-[#090D16] px-1 text-[9px] text-[#0AC8B9] ring-1 ring-[#0AC8B9]/50">
+              换
+            </span>
           </button>
-          {plan.recommendedTracks.map((t) => {
-            const isSel = activeTrackId === t.id;
-            return (
+
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5">
               <button
-                key={t.id}
                 type="button"
-                onClick={() => onSelectTrack?.(t.id)}
-                title={`${t.name}：${t.archetype_hint}`}
-                className={`cursor-pointer truncate rounded px-1.5 py-1 text-[11px] font-bold transition-all ${
-                  isSel
-                    ? 'border border-cyan-400/85 bg-cyan-500/25 text-cyan-100'
-                    : 'border border-white/10 bg-white/5 text-zinc-300 hover:bg-white/10'
-                }`}
+                onClick={() => setHeroPickerOpen((v) => !v)}
+                className="truncate text-sm font-bold text-[#F0E6D2] hover:text-[#0AC8B9]"
               >
-                {shortTrackLabel(t.name)}
+                {plan.heroName}
               </button>
-            );
-          })}
+              <span className="rounded border border-[#0AC8B9]/40 bg-[#0AC8B9]/15 px-1.5 py-0.5 text-[10px] font-semibold text-[#8FF6ED]">
+                {plan.damageProfile}
+              </span>
+            </div>
+            <div className="flex items-center gap-2 text-[11px] tabular-nums text-slate-400">
+              <span>基准 WR {plan.heroBaseWinRate.toFixed(1)}%</span>
+              <span>·</span>
+              <span className="font-mono text-amber-300">{state.board.currentGold}G</span>
+            </div>
+          </div>
         </div>
 
-        {/* Active Comp Gameplan Box: How to play + Target Augments to fish for */}
-        <div
-          key={plan.lockedTrack?.id ?? 'standard-plan'}
-          className="hex-slide-in rounded-md border border-cyan-400/30 bg-cyan-950/35 px-3 py-2"
-        >
-          <div className="flex items-center justify-between gap-2">
-            <span className="truncate text-[14px] font-extrabold text-cyan-200">
-              {plan.lockedTrack ? `🎯 ${plan.lockedTrack.name}` : '🎯 常规高胜率方案'}
-            </span>
-            <span className="shrink-0 text-[11px] font-semibold text-emerald-300">
-              {STAGE_STEPS[plan.stage - 1]?.short}
-            </span>
-          </div>
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => onSetBand(state.band === 'all' ? 'top' : 'all')}
+            className="rounded border border-[#C8AA6E]/40 bg-[#101828] px-1.5 py-1 text-[10px] font-semibold text-[#F0E6D2] hover:border-[#0AC8B9]"
+            title="切换全分段 / Top 5% 胜率样本"
+          >
+            {state.band === 'top' ? 'Top 5%' : 'All'}
+          </button>
 
-          {/* Core mechanism ("靠什么玩") */}
-          <div className="mt-1 text-[12px] leading-snug text-amber-100/95">
-            {plan.lockedTrack
-              ? `玩法核心：${plan.lockedTrack.archetype_hint}`
-              : '玩法核心：按国服 1566 万场最高胜率三件套打正面，优拿高胜单卡或按 Alt+X 指定特种流派。'}
-          </div>
-          {plan.lockedTrack?.skill_priority_note && (
-            <div className="mt-0.5 text-[11px] text-zinc-200/90">
-              ⚡ {plan.lockedTrack.skill_priority_note}
-            </div>
+          <button
+            type="button"
+            onClick={onToggleInteractive}
+            className={`rounded border p-1 transition ${
+              ui.overlayInteractive
+                ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-200'
+                : 'border-slate-600/60 bg-[#101828] text-slate-300'
+            }`}
+            title="Ctrl+Alt+C 切换鼠标穿透 / 可点击"
+          >
+            {ui.overlayInteractive ? <Unlock className="h-3.5 w-3.5" /> : <Lock className="h-3.5 w-3.5" />}
+          </button>
+
+          {onToggleCollapse && (
+            <button
+              type="button"
+              onClick={onToggleCollapse}
+              className="rounded border border-white/10 bg-[#101828] p-1 text-slate-300 hover:text-white"
+              title="Ctrl+Alt+T 折叠/展开抽屉"
+            >
+              {collapsed ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronUp className="h-3.5 w-3.5" />}
+            </button>
           )}
+        </div>
+      </div>
 
-          {/* Target Augments to look for in this Comp */}
-          {targetAugmentChips.length > 0 && (
-            <div className="mt-2">
-              <div className="mb-1 text-[11px] font-semibold text-zinc-300">
-                {plan.lockedTrack ? '本流派建议找的海克斯：' : '本英雄高胜率推荐海克斯：'}
-              </div>
-              <div className="flex flex-wrap gap-1">
-                {targetAugmentChips.map((chip) => (
+      {/* Searchable + Mouse-Only Hero Picker Popover */}
+      {heroPickerOpen && (
+        <div className="absolute top-14 right-3 left-3 z-30 rounded-lg border border-[#C8AA6E]/55 bg-[#090D16] p-2.5 shadow-2xl">
+          <div className="mb-1.5 flex items-center gap-1.5 rounded border border-white/15 bg-[#050810] px-2 py-1">
+            <Search className="h-3.5 w-3.5 text-slate-400" />
+            <input
+              type="text"
+              value={heroQuery}
+              onChange={(e) => setHeroQuery(e.target.value)}
+              placeholder="搜中文名 / 俗称(大嘴/火男) / slug..."
+              className="w-full bg-transparent text-xs text-white outline-none placeholder:text-slate-500"
+              autoFocus
+            />
+          </div>
+          <div className="mb-1.5 flex flex-wrap gap-1">
+            {HERO_ROLE_PILLS.map((pill) => (
+              <button
+                key={pill.id}
+                type="button"
+                onClick={() => setHeroRolePill(pill.id)}
+                className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold transition ${
+                  heroRolePill === pill.id
+                    ? 'border-[#0AC8B9] bg-[#0AC8B9]/20 text-[#8FF6ED]'
+                    : 'border-white/10 bg-white/5 text-slate-300 hover:border-white/25'
+                }`}
+              >
+                {pill.label}
+              </button>
+            ))}
+          </div>
+          <div className="grid max-h-56 grid-cols-2 gap-1 overflow-y-auto pr-1">
+            {filteredHeroes.map((h) => (
+              <button
+                key={h.id}
+                type="button"
+                onClick={() => {
+                  onSelectHero(h.id);
+                  setHeroPickerOpen(false);
+                  setHeroQuery('');
+                }}
+                className={`flex items-center gap-2 rounded border px-2 py-1 text-left text-xs transition ${
+                  h.id === state.heroId
+                    ? 'border-[#0AC8B9] bg-[#0AC8B9]/20 text-white'
+                    : 'border-white/5 bg-white/5 text-slate-200 hover:border-white/20'
+                }`}
+              >
+                <GameAvatar src={h.iconUrl} name={h.name} size="xs" />
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1">
+                    <span className="truncate font-semibold">{h.name}</span>
+                    {(h.tier === 1 || h.tier === 2) && (
+                      <span
+                        className={`shrink-0 rounded px-1 py-0 text-[9px] font-bold ${
+                          h.tier === 1
+                            ? 'bg-amber-500/20 text-amber-300'
+                            : 'bg-sky-500/20 text-sky-300'
+                        }`}
+                      >
+                        T{h.tier}
+                      </span>
+                    )}
+                  </div>
+                  <div className="truncate text-[10px] text-slate-400">{h.slug}</div>
+                </div>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {!collapsed && (
+        <div className="flex flex-col gap-3 p-3 text-xs">
+          {/* Stage & Owned Augments */}
+          <section className="rounded-lg border border-white/10 bg-[#0E1524]/85 p-2.5">
+            <div className="mb-2 flex items-center justify-between">
+              <div className="flex items-center gap-1">
+                {Array.from({ length: stageMax }, (_, i) => i + 1).map((s) => (
                   <span
-                    key={chip.id}
-                    className={`rounded border px-1.5 py-0.5 text-[11px] font-semibold ${
-                      chip.owned
-                        ? 'border-emerald-400/80 bg-emerald-500/25 text-emerald-200'
-                        : chip.isPivot
-                          ? 'border-amber-400/70 bg-amber-500/20 text-amber-200'
-                          : 'border-cyan-400/40 bg-cyan-500/15 text-cyan-100'
+                    key={s}
+                    className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-bold tabular-nums ${
+                      s === state.stage
+                        ? 'bg-[#0AC8B9] text-[#05101C]'
+                        : s < state.stage
+                          ? 'bg-[#C8AA6E]/30 text-[#F0E6D2]'
+                          : 'bg-white/5 text-slate-500'
                     }`}
                   >
-                    {chip.owned ? '✓ ' : chip.isPivot ? '★ ' : ''}
-                    {chip.name}
+                    S{s}
                   </span>
                 ))}
               </div>
+              <button
+                type="button"
+                onClick={() => setAugPickerOpen((v) => !v)}
+                className="inline-flex items-center gap-1 rounded border border-[#0AC8B9]/40 bg-[#0AC8B9]/10 px-1.5 py-0.5 text-[10px] font-semibold text-[#8FF6ED] hover:bg-[#0AC8B9]/20"
+              >
+                <Plus className="h-3 w-3" />
+                补录
+              </button>
             </div>
-          )}
 
-          {/* Owned Augments */}
-          {ownedAugments.length > 0 && (
-            <div className="mt-1.5 border-t border-white/10 pt-1.5 text-[11px] text-zinc-300">
-              已持有：
-              {ownedAugments.map((id, i) => (
-                <span key={id}>
-                  {i > 0 && ' · '}
-                  <button
-                    type="button"
-                    onClick={() => onRemoveAugment?.(id)}
-                    className="cursor-pointer font-semibold text-emerald-200 hover:text-rose-300"
-                  >
-                    {db.augments[id]?.name ?? id}
-                  </button>
-                </span>
-              ))}
-            </div>
-          )}
-        </div>
-
-        {/* 0:00 Starter & Boots */}
-        {(starterText || bootText) && (
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[12px] text-zinc-200">
-            {starterText && (
-              <span>
-                <span className="text-zinc-400">出门：</span>
-                {starterText}
-              </span>
+            {state.ownedAugments.length > 0 ? (
+              <div className="flex flex-wrap gap-1.5">
+                {state.ownedAugments.map((aug) => (
+                  <AugmentBadge
+                    key={aug.id}
+                    name={aug.name}
+                    rarity={aug.rarity}
+                    removable
+                    onRemove={() => onRemoveAugment(aug.id)}
+                  />
+                ))}
+              </div>
+            ) : (
+              <div className="text-[11px] text-slate-400">尚未锁定海克斯，选牌或点击右上角「补录」</div>
             )}
-            {bootText && (
-              <span>
-                <span className="text-zinc-400">鞋：</span>
-                {bootText}
-              </span>
-            )}
-          </div>
-        )}
 
-        {/* Ordered Core Build + Flex */}
-        <div className="space-y-1.5">
-          <div className="flex flex-wrap items-center gap-1">
-            <span className="text-[12px] font-semibold text-zinc-400">核心</span>
-            {coreNames.map((item, i) => (
-              <span key={item.idx} className="flex items-center gap-1">
-                {i > 0 && <span className="text-[12px] text-amber-400">→</span>}
-                <span className="rounded border border-white/15 bg-white/10 px-2 py-0.5 text-[13px] font-bold text-white">
-                  {item.idx}.{item.name}
-                </span>
-              </span>
-            ))}
-          </div>
-          {flexNames.length > 0 && (
-            <div className="truncate text-[12px] text-zinc-300">
-              <span className="text-zinc-400">补位：</span>
-              {flexNames.join(' / ')}
-            </div>
-          )}
-        </div>
-
-        {/* Pulsing Conditional Alerts */}
-        {plan.counterAlerts.map((alert) => {
-          const recItems = alert.recommendedItemIds
-            .slice(0, 2)
-            .map((id) => db.itemMetadata[id]?.name ?? id)
-            .join(' / ');
-          return (
-            <div
-              key={alert.id}
-              className="hex-pulse-amber rounded-md border border-amber-400/80 bg-amber-950/60 px-3 py-1.5 text-[13px] font-bold text-amber-200"
-            >
-              ⚠ {alert.badge} → {recItems}
-            </div>
-          );
-        })}
-
-        {blockedNames.length > 0 && (
-          <div className="rounded-md border border-rose-500/70 bg-rose-950/60 px-3 py-1.5 text-[12px] font-bold text-rose-200">
-            ⛔ 本流派避坑勿出：{blockedNames.join(' / ')}
-          </div>
-        )}
-
-        {plan.lateGameDecayWarning && (
-          <div className="text-[12px] text-amber-200/90">
-            ⏱ {plan.lateGameDecayWarning}
-          </div>
-        )}
-
-        {isDead && (
-          <div className="hex-pulse-amber hex-slide-in rounded-md border border-amber-300/85 bg-amber-950/70 px-3 py-2 text-[13px] font-bold text-amber-100">
-            <div>
-              🛒 泉水 {Math.floor(currentGold)}G 立刻买：{buyNames || '暂存金币'}
-            </div>
-            {plan.shoppingPlan.targetItemId && (
-              <div className="mt-0.5 text-[12px] font-normal text-amber-200/90">
-                差 {plan.shoppingPlan.remainingGoldToFinish}G 合成 {plan.shoppingPlan.targetItemName}
+            {augPickerOpen && (
+              <div className="mt-2 rounded-md border border-[#0AC8B9]/40 bg-[#060A12] p-2">
+                <input
+                  type="text"
+                  value={augQuery}
+                  onChange={(e) => setAugQuery(e.target.value)}
+                  placeholder="搜索海克斯名称补录..."
+                  className="mb-1.5 w-full rounded border border-white/10 bg-[#0E1524] px-2 py-1 text-[11px] text-white outline-none"
+                />
+                <div className="mb-1.5 flex flex-wrap gap-1">
+                  {AUG_RARITY_PILLS.map((pill) => (
+                    <button
+                      key={pill.id}
+                      type="button"
+                      onClick={() => setAugRarityPill(pill.id)}
+                      className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold transition ${
+                        augRarityPill === pill.id
+                          ? 'border-[#0AC8B9] bg-[#0AC8B9]/20 text-[#8FF6ED]'
+                          : 'border-white/10 bg-white/5 text-slate-300 hover:border-white/25'
+                      }`}
+                    >
+                      {pill.label}
+                    </button>
+                  ))}
+                </div>
+                <div className="flex max-h-52 flex-wrap gap-1 overflow-y-auto pr-0.5">
+                  {filteredAugments.map((a) => (
+                    <button
+                      key={a.id}
+                      type="button"
+                      onClick={() => {
+                        onLockAugment(a.id);
+                        setAugPickerOpen(false);
+                        setAugQuery('');
+                      }}
+                      className="rounded border border-white/10 bg-white/5 px-2 py-0.5 text-[10px] text-slate-200 hover:border-[#0AC8B9] hover:text-white"
+                    >
+                      + {a.name}
+                    </button>
+                  ))}
+                </div>
               </div>
             )}
-          </div>
-        )}
+          </section>
 
-        {byokAdvice && (
-          <div className="border-t border-white/10 pt-1.5 text-[12px] leading-relaxed text-cyan-100">
-            💡 {byokAdvice}
-          </div>
-        )}
-      </div>
+          {/* Track Switcher */}
+          <section>
+            <div className="mb-1.5 flex items-center justify-between text-[11px] text-slate-400">
+              <span className="inline-flex items-center gap-1 font-semibold text-[#F0E6D2]">
+                <Sparkles className="h-3.5 w-3.5 text-[#C8AA6E]" />
+                流派轨道 (Ctrl+Alt+X 轮换)
+              </span>
+              <span className="font-mono text-[10px] text-[#0AC8B9]">
+                {plan.coreBuildSource === 'track_blended' ? '轨道融合' : '常规高胜'}
+              </span>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                onClick={() => onSelectTrack(null)}
+                className={`rounded-md border px-2 py-1 text-[11px] font-medium transition ${
+                  state.selectedTrackId === null
+                    ? 'border-[#C8AA6E] bg-[#C8AA6E]/20 text-[#F0E6D2]'
+                    : 'border-white/10 bg-white/5 text-slate-300 hover:border-white/25'
+                }`}
+              >
+                常规高胜
+              </button>
+              {plan.recommendedTracks.slice(0, 3).map((t) => {
+                const active =
+                  state.selectedTrackId === t.id ||
+                  (state.selectedTrackId === null && plan.activeTrack?.id === t.id);
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => onSelectTrack(t.id)}
+                    className={`rounded-md border px-2 py-1 text-[11px] font-medium transition ${
+                      active
+                        ? 'border-[#0AC8B9] bg-[#0AC8B9]/20 text-[#8FF6ED]'
+                        : 'border-white/10 bg-white/5 text-slate-300 hover:border-white/25'
+                    }`}
+                  >
+                    {t.name}{' '}
+                    <span className="font-mono text-[10px] tabular-nums opacity-80">
+                      {t.affinityScore.toFixed(0)}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* Core Build & Skill Order */}
+          <section className="rounded-lg border border-white/10 bg-[#0E1524]/85 p-2.5">
+            <div className="mb-2 flex items-center justify-between">
+              <span className="inline-flex items-center gap-1 font-semibold text-[#F0E6D2]">
+                <Swords className="h-3.5 w-3.5 text-[#C8AA6E]" />
+                核心三件套
+              </span>
+              <span className="rounded bg-white/5 px-1.5 py-0.5 font-mono text-[10px] text-[#0AC8B9]">
+                加点 {plan.skillOrder}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-3 gap-1.5">
+              {plan.coreItems.map((item) => (
+                <div
+                  key={item.id}
+                  className="flex flex-col items-center gap-1 rounded-md border border-white/10 bg-[#070B14] p-1.5 text-center"
+                >
+                  <GameAvatar src={item.iconUrl} name={item.name} size="sm" />
+                  <span className="line-clamp-1 text-[10px] font-medium text-slate-200">{item.name}</span>
+                  <span className="font-mono text-[9px] tabular-nums text-amber-300">{item.gold}G</span>
+                </div>
+              ))}
+            </div>
+
+            {plan.flexItems.length > 0 && (
+              <div className="mt-2 flex items-center gap-1.5 border-t border-white/10 pt-2">
+                <span className="shrink-0 text-[10px] text-slate-400">备选</span>
+                <div className="flex flex-wrap gap-1.5">
+                  {plan.flexItems.map((item) => (
+                    <div
+                      key={item.id}
+                      className="inline-flex items-center gap-1 rounded border border-white/10 bg-white/5 px-1.5 py-0.5 text-[10px] text-slate-200"
+                    >
+                      <GameAvatar src={item.iconUrl} name={item.name} size="xs" />
+                      <span>{item.name}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <p className="mt-2 text-[11px] leading-snug text-slate-400">{plan.skillPriorityNote}</p>
+          </section>
+
+          {/* Counter Alerts */}
+          {plan.counterAlerts.length > 0 && (
+            <section className="flex flex-col gap-1.5">
+              {plan.counterAlerts.map((alert) => (
+                <div
+                  key={alert.id}
+                  className="rounded-lg border border-rose-500/50 bg-rose-950/35 p-2.5"
+                >
+                  <div className="mb-1 flex items-center gap-1.5 text-[11px] font-bold text-rose-200">
+                    <AlertTriangle className="h-3.5 w-3.5 text-rose-400" />
+                    {alert.badge}
+                  </div>
+                  <p className="mb-1.5 text-[11px] leading-snug text-rose-100/85">{alert.reason}</p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {alert.recommendedItems.map((item) => (
+                      <span
+                        key={item.id}
+                        className="inline-flex items-center gap-1 rounded border border-rose-400/40 bg-rose-500/15 px-1.5 py-0.5 text-[10px] text-rose-100"
+                      >
+                        <GameAvatar src={item.iconUrl} name={item.name} size="xs" />
+                        {item.name}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </section>
+          )}
+
+          {/* Fountain Shopping Assistant */}
+          <section
+            className={`rounded-lg border p-2.5 ${
+              state.board.isDead
+                ? 'hex-pulse-amber border-amber-400/75 bg-amber-950/30'
+                : 'border-white/10 bg-[#0E1524]/85'
+            }`}
+          >
+            <div className="mb-1.5 flex items-center justify-between">
+              <span className="inline-flex items-center gap-1 font-semibold text-amber-200">
+                <ShoppingBag className="h-3.5 w-3.5" />
+                {state.board.isDead
+                  ? (state.board.respawnTimer ?? 0) > 0
+                    ? `阵亡补装窗 · ${(state.board.respawnTimer ?? 0).toFixed(0)}s 后复活`
+                    : '灰屏泉水购物助手'
+                  : '下一波出装规划'}
+              </span>
+              <span className="inline-flex items-center gap-1 font-mono text-[11px] font-bold tabular-nums text-amber-300">
+                <Coins className="h-3 w-3" />
+                {state.board.currentGold}G
+              </span>
+            </div>
+
+            {plan.shoppingPlan.immediateBuys.length > 0 && (
+              <div className="mb-1.5 flex flex-wrap gap-1.5">
+                {plan.shoppingPlan.immediateBuys.map((item) => (
+                  <div
+                    key={item.id}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-amber-400/40 bg-amber-500/15 px-2 py-1 text-[11px] font-semibold text-amber-100"
+                  >
+                    <GameAvatar src={item.iconUrl} name={item.name} size="xs" />
+                    <span>{item.name}</span>
+                    <span className="font-mono text-[10px] tabular-nums text-amber-300">{item.gold}G</span>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="flex flex-wrap gap-2 text-[10px] tabular-nums text-slate-300">
+              {plan.shoppingPlan.deductedGold > 0 && (
+                <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-emerald-300">
+                  散件抵扣 -{plan.shoppingPlan.deductedGold}G
+                </span>
+              )}
+              {!plan.shoppingPlan.canCompleteNow && plan.shoppingPlan.remainingGoldToFinish > 0 && (
+                <span className="rounded bg-white/10 px-1.5 py-0.5 text-slate-200">
+                  距成装还差 {plan.shoppingPlan.remainingGoldToFinish}G
+                </span>
+              )}
+            </div>
+
+            <p className="mt-1.5 text-[11px] leading-snug text-slate-300">{plan.shoppingPlan.rationale}</p>
+          </section>
+
+          {ui.coachTip && (
+            <div className="rounded-md border border-[#0AC8B9]/30 bg-[#0AC8B9]/10 px-2.5 py-1.5 text-[11px] text-[#B6F7F1]">
+              {ui.coachTip}
+            </div>
+          )}
+        </div>
+      )}
     </aside>
   );
 }

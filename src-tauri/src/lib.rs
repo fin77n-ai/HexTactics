@@ -5,135 +5,189 @@ pub mod liveclient;
 pub mod overlay;
 pub mod roi;
 pub mod sensor;
+pub mod session;
 pub mod stats_db;
 pub mod vision;
 
 use crate::byok::{fetch_byok_two_line_brief, ByokConfig};
-use crate::domain::MatchState;
-use crate::engine::{auto_lock_augment, lock_augment, process_card_offer};
-use crate::liveclient::{apply_board_patch_and_evaluate, LiveClient2999Sensor};
+use crate::liveclient::LiveClient2999Sensor;
+#[cfg(windows)]
+use crate::overlay::ForegroundTarget;
 use crate::overlay::{
-    harden_overlay_window, sync_overlay_windows, OverlayLayoutCache, OverlaySyncParams,
+    harden_overlay_window, set_overlay_interactive, sync_overlay_windows_v2,
+    OverlayInteractionMode, OverlayLayoutCache, OverlayPresenterParams,
 };
 use crate::roi::{resolve_project_root, HotRoiLoader};
-use crate::sensor::{BoardSnapshotPatch, FixtureReplaySensor, GameEvent, ObservationSource};
+use crate::sensor::{FixtureReplaySensor, GameEvent, ObservationSource};
+use crate::session::{CatalogSnapshot, SessionCommand, SessionProjection, TacticalSession};
 use crate::stats_db::StatsDb;
+#[cfg(windows)]
 use crate::vision::WindowsVisionSensor;
-use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
-#[derive(Debug, Clone, Serialize)]
-pub struct CardOfferEventPayload {
-    #[serde(rename = "offeredIds")]
-    pub offered_ids: Vec<String>,
-    #[serde(rename = "timestampMs")]
-    pub timestamp_ms: u64,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct LockAugmentPayload {
-    #[serde(rename = "augmentId")]
-    pub augment_id: String,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct ResetMatchPayload {
-    #[serde(rename = "heroId", skip_serializing_if = "Option::is_none")]
-    pub hero_id: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct ByokAdvicePayload {
-    pub text: String,
-}
-
-pub struct AppRuntimeState {
-    pub match_state: MatchState,
-    pub active_offer: Vec<String>,
-    pub last_board: Option<BoardSnapshotPatch>,
-    pub show_hud: bool,
-    pub show_drawer: bool,
-    pub fixture_replay_mode: bool,
-    pub announced_opening: bool,
+pub struct AppRuntime {
+    pub session: Mutex<TacticalSession>,
     pub vision_rescan: Arc<AtomicBool>,
     pub live_rescan: Arc<AtomicBool>,
+    pub shutdown: Arc<AtomicBool>,
+    pub fixture_replay_mode: bool,
 }
 
-impl Default for AppRuntimeState {
-    fn default() -> Self {
-        Self {
-            match_state: MatchState::default(),
-            active_offer: Vec::new(),
-            last_board: None,
-            show_hud: true,
-            show_drawer: true,
-            fixture_replay_mode: false,
-            announced_opening: false,
-            vision_rescan: Arc::new(AtomicBool::new(false)),
-            live_rescan: Arc::new(AtomicBool::new(false)),
+pub type SharedRuntime = Arc<AppRuntime>;
+
+fn apply_overlay_interactivity(app: &AppHandle, interactive: bool) {
+    for label in ["cards-hud", "tactics-drawer"] {
+        if let Some(win) = app.get_webview_window(label) {
+            let _ = set_overlay_interactive(&win, interactive);
         }
     }
 }
 
-pub type SharedRuntime = Arc<Mutex<AppRuntimeState>>;
+fn dispatch_and_broadcast(
+    app: &AppHandle,
+    runtime: &SharedRuntime,
+    command: SessionCommand,
+) -> Result<SessionProjection, String> {
+    let is_rescan = matches!(command, SessionCommand::TriggerRescan);
+    let is_interactive_change = matches!(command, SessionCommand::SetOverlayInteractive { .. });
 
-#[tauri::command]
-fn cmd_lock_augment(
-    app: AppHandle,
-    runtime: State<'_, SharedRuntime>,
-    augment_id: String,
-) -> Result<(), String> {
-    if let Ok(mut st) = runtime.lock() {
-        st.match_state = lock_augment(&st.match_state, &augment_id);
-        st.active_offer.clear();
-    }
-    let _ = app.emit("session:lock_augment", LockAugmentPayload { augment_id });
-    if let Some(hud) = app.get_webview_window("cards-hud") {
-        let _ = hud.hide();
-    }
-    Ok(())
-}
-
-#[tauri::command]
-fn cmd_select_hero(
-    app: AppHandle,
-    runtime: State<'_, SharedRuntime>,
-    hero_id: String,
-) -> Result<(), String> {
-    let patch = if let Ok(mut st) = runtime.lock() {
-        st.match_state.hero_id = hero_id.clone();
-        st.match_state.board.hero_id = hero_id.clone();
-        BoardSnapshotPatch {
-            hero_id: Some(hero_id),
-            is_dead: st.match_state.board.is_dead,
-            current_gold: st.match_state.board.current_gold,
-            game_time_seconds: st.match_state.board.game_time_seconds,
-            owned_item_ids: st.match_state.board.owned_item_ids.clone(),
-            ally_has_anti_heal: st.match_state.board.ally_has_anti_heal,
-            enemies: Vec::new(),
-        }
-    } else {
-        return Ok(());
+    let proj = {
+        let mut session = runtime
+            .session
+            .lock()
+            .map_err(|_| "session lock poisoned".to_string())?;
+        session.apply_command(command)
     };
-    let _ = app.emit("live:game_snapshot", patch);
-    Ok(())
+
+    if is_rescan {
+        runtime.vision_rescan.store(true, Ordering::Relaxed);
+        runtime.live_rescan.store(true, Ordering::Relaxed);
+    }
+    if is_interactive_change {
+        apply_overlay_interactivity(app, proj.ui.overlay_interactive);
+    }
+
+    let _ = app.emit("session:updated", &proj);
+    Ok(proj)
 }
 
 #[tauri::command]
-fn cmd_trigger_rescan(runtime: State<'_, SharedRuntime>) -> Result<(), String> {
-    if let Ok(st) = runtime.lock() {
-        st.vision_rescan.store(true, Ordering::Relaxed);
-        st.live_rescan.store(true, Ordering::Relaxed);
-    }
-    Ok(())
+fn cmd_get_session(runtime: State<'_, SharedRuntime>) -> Result<SessionProjection, String> {
+    let session = runtime
+        .session
+        .lock()
+        .map_err(|_| "session lock poisoned".to_string())?;
+    Ok(session.projection())
 }
 
-fn handle_global_shortcut(app: &AppHandle, shared: &SharedRuntime, shortcut: &Shortcut) {
-    if shortcut.mods != Modifiers::ALT {
+#[tauri::command]
+fn cmd_get_catalog(runtime: State<'_, SharedRuntime>) -> Result<CatalogSnapshot, String> {
+    let session = runtime
+        .session
+        .lock()
+        .map_err(|_| "session lock poisoned".to_string())?;
+    Ok(session.catalog())
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RoiDiagnosticResult {
+    path: String,
+    resolution: String,
+    source: String,
+}
+
+fn build_synthetic_grid_frame(width: u32, height: u32) -> image::RgbaImage {
+    let mut img = image::RgbaImage::from_pixel(width, height, image::Rgba([14, 18, 28, 255]));
+    let grid_color = image::Rgba([28, 36, 54, 255]);
+    for x in (0..width).step_by(64) {
+        for y in 0..height {
+            img.put_pixel(x, y, grid_color);
+        }
+    }
+    for y in (0..height).step_by(64) {
+        for x in 0..width {
+            img.put_pixel(x, y, grid_color);
+        }
+    }
+    img
+}
+
+#[tauri::command]
+fn cmd_export_roi_diagnostic() -> Result<RoiDiagnosticResult, String> {
+    let root = resolve_project_root();
+    let mut loader = HotRoiLoader::load(root.join("config").join("rois.json"))?;
+    let roi = loader.get().clone();
+
+    #[cfg(windows)]
+    let (frame, source) = {
+        use crate::vision::FrameCaptureAdapter;
+        let mut cap = crate::vision::Win32CaptureSession::new();
+        match cap.capture_frame() {
+            Ok(Some(img)) => (img, format!("live:{}", cap.last_backend())),
+            _ => (build_synthetic_grid_frame(1920, 1080), "synthetic_grid".to_string()),
+        }
+    };
+
+    #[cfg(not(windows))]
+    let (frame, source) = (
+        build_synthetic_grid_frame(1920, 1080),
+        "synthetic_grid".to_string(),
+    );
+
+    let (w, h) = frame.dimensions();
+    let out_path = root.join("hextactics-roi-diagnostic.png");
+    let saved_path = crate::roi::render_annotated_roi_png(&frame, &roi, &out_path)?;
+
+    Ok(RoiDiagnosticResult {
+        path: saved_path,
+        resolution: format!("{w}x{h}"),
+        source,
+    })
+}
+
+#[tauri::command]
+fn cmd_dispatch_session(
+    app: AppHandle,
+    runtime: State<'_, SharedRuntime>,
+    command: SessionCommand,
+) -> Result<SessionProjection, String> {
+    dispatch_and_broadcast(&app, &runtime, command)
+}
+
+/// Single source of truth for zero-conflict `Ctrl+Alt` global hotkeys.
+/// Never binds bare keys, single `Alt`/`Ctrl`/`Shift`, LoL spell keys (Q/W/E/R/D/F),
+/// or LoL camera keys (F1..F5, F9, F12, Space, Y).
+pub fn tactical_shortcuts() -> [(Modifiers, Code); 9] {
+    let mods = Modifiers::CONTROL | Modifiers::ALT;
+    [
+        (mods, Code::Digit1), // Lock Card 1 (index 0)
+        (mods, Code::Digit2), // Lock Card 2 (index 1)
+        (mods, Code::Digit3), // Lock Card 3 (index 2)
+        (mods, Code::Digit4), // Lock Card 4 (index 3)
+        (mods, Code::KeyH),   // Show/Hide cards-hud
+        (mods, Code::KeyT),   // Expand/Collapse tactics-drawer
+        (mods, Code::KeyX),   // Cycle Build Track
+        (mods, Code::KeyC),   // Toggle Overlay Click-Through
+        (mods, Code::KeyO),   // Manual OCR Rescan
+    ]
+}
+
+fn register_tactical_shortcuts(app: &AppHandle) {
+    let gs = app.global_shortcut();
+    for (mods, key) in tactical_shortcuts() {
+        let _ = gs.register(Shortcut::new(Some(mods), key));
+    }
+}
+
+fn handle_global_shortcut(app: &AppHandle, runtime: &SharedRuntime, shortcut: &Shortcut) {
+    if shortcut.mods != (Modifiers::CONTROL | Modifiers::ALT) {
         return;
     }
     match shortcut.key {
@@ -144,150 +198,162 @@ fn handle_global_shortcut(app: &AppHandle, shared: &SharedRuntime, shortcut: &Sh
                 Code::Digit3 => 2usize,
                 _ => 3usize,
             };
-            let picked = shared
+            let proj = runtime
+                .session
                 .lock()
                 .ok()
-                .and_then(|st| st.active_offer.get(idx).cloned());
-            if let Some(aug_id) = picked {
-                if let Ok(mut st) = shared.lock() {
-                    st.match_state = lock_augment(&st.match_state, &aug_id);
-                    st.active_offer.clear();
-                }
-                let _ = app.emit(
-                    "session:lock_augment",
-                    LockAugmentPayload { augment_id: aug_id },
-                );
-                if let Some(hud) = app.get_webview_window("cards-hud") {
-                    let _ = hud.hide();
-                }
-            } else {
-                let _ = app.emit("hotkey:lock_card", serde_json::json!({ "slotIndex": idx }));
+                .and_then(|mut s| s.lock_offered_slot(idx));
+            if let Some(proj) = proj {
+                let _ = app.emit("session:updated", &proj);
             }
         }
         Code::KeyH => {
-            if let Ok(mut st) = shared.lock() {
-                let next = !(st.show_hud || st.show_drawer);
-                st.show_hud = next;
-                st.show_drawer = next;
-            }
-            let _ = app.emit("hotkey:toggle_hud", ());
-            let _ = app.emit("hotkey:toggle_drawer", ());
+            let _ = dispatch_and_broadcast(app, runtime, SessionCommand::ToggleHud);
         }
-        Code::KeyE => {
-            if let Ok(mut st) = shared.lock() {
-                st.show_drawer = !st.show_drawer;
-            }
-            let _ = app.emit("hotkey:toggle_drawer", ());
+        Code::KeyT => {
+            let _ = dispatch_and_broadcast(app, runtime, SessionCommand::ToggleDrawer);
         }
         Code::KeyX => {
-            let _ = app.emit("hotkey:cycle_track", ());
+            let _ = dispatch_and_broadcast(app, runtime, SessionCommand::CycleTrack);
         }
-        Code::KeyR => {
-            if let Ok(st) = shared.lock() {
-                st.vision_rescan.store(true, Ordering::Relaxed);
-                st.live_rescan.store(true, Ordering::Relaxed);
-            }
+        Code::KeyC => {
+            let _ = dispatch_and_broadcast(
+                app,
+                runtime,
+                SessionCommand::SetOverlayInteractive { interactive: None },
+            );
+        }
+        Code::KeyO => {
+            let _ = dispatch_and_broadcast(app, runtime, SessionCommand::TriggerRescan);
         }
         _ => {}
     }
 }
 
-fn dispatch_game_event(
+fn dispatch_sensor_event(
     ev: GameEvent,
     handle: &AppHandle,
-    loop_shared: &SharedRuntime,
-    stats_db: &Option<Arc<StatsDb>>,
+    runtime: &SharedRuntime,
     byok_cfg: &ByokConfig,
 ) {
-    match ev {
-        GameEvent::CardOffer {
-            offered_ids,
-            timestamp_ms,
-        } => {
-            if let Ok(mut st) = loop_shared.lock() {
-                st.active_offer = offered_ids.clone();
-                st.match_state =
-                    process_card_offer(&st.match_state, offered_ids.clone(), timestamp_ms);
-            }
-            let _ = handle.emit(
-                "vision:card_offer",
-                CardOfferEventPayload {
-                    offered_ids,
-                    timestamp_ms,
-                },
-            );
-        }
-        GameEvent::OfferDismissed => {
-            if let Ok(mut st) = loop_shared.lock() {
-                st.active_offer.clear();
-                st.match_state.offered_augments.clear();
-            }
-            let _ = handle.emit("vision:offer_dismissed", ());
-        }
-        GameEvent::CardAutoPicked { augment_id } => {
-            if let Ok(mut st) = loop_shared.lock() {
-                st.match_state = auto_lock_augment(&st.match_state, &augment_id);
-                st.active_offer.clear();
-            }
-            let _ = handle.emit(
-                "vision:card_auto_picked",
-                LockAugmentPayload { augment_id },
-            );
-        }
-        GameEvent::BoardUpdated {
-            snapshot,
-            is_new_match,
-        } => {
-            let mut byok_trigger: Option<(&'static str, crate::domain::TacticalPlan)> = None;
+    let mut byok_trigger: Option<(&'static str, crate::domain::TacticalPlan)> = None;
 
-            if let Ok(mut st) = loop_shared.lock() {
-                let was_dead = st.match_state.board.is_dead;
-                if is_new_match {
-                    st.active_offer.clear();
-                    st.announced_opening = false;
-                }
-                if let Some(ref db) = stats_db {
-                    let plan = apply_board_patch_and_evaluate(
-                        &mut st.match_state,
-                        &snapshot,
-                        is_new_match,
-                        db,
-                    );
-                    if byok_cfg.enabled {
-                        if !st.announced_opening && snapshot.game_time_seconds < 120.0 {
-                            st.announced_opening = true;
-                            byok_trigger = Some(("开局起手定调", plan));
-                        } else if !was_dead && snapshot.is_dead {
-                            byok_trigger = Some(("阵亡灰屏回泉水补装", plan));
-                        }
-                    }
-                }
-                st.last_board = Some(snapshot.clone());
-            }
+    let proj = {
+        let Ok(mut session) = runtime.session.lock() else {
+            return;
+        };
+        let was_dead = session.is_dead();
+        let is_board = matches!(&ev, GameEvent::BoardUpdated { .. });
+        let proj = session.apply_sensor_event(ev);
 
-            if is_new_match {
-                let _ = handle.emit(
-                    "session:reset_match",
-                    ResetMatchPayload {
-                        hero_id: snapshot.hero_id.clone(),
-                    },
+        if is_board && byok_cfg.enabled {
+            if !session.announced_opening() && proj.state.board.game_time_seconds < 120.0 {
+                session.mark_opening_announced();
+                byok_trigger = Some(("开局起手定调", session.evaluate_raw_plan()));
+            } else if !was_dead && proj.state.board.is_dead {
+                byok_trigger = Some(("阵亡灰屏回泉水补装", session.evaluate_raw_plan()));
+            }
+        }
+        proj
+    };
+
+    let _ = handle.emit("session:updated", &proj);
+
+    if let Some((trigger_label, plan_snap)) = byok_trigger {
+        let cfg_clone = byok_cfg.clone();
+        let app_clone = handle.clone();
+        let rt_clone = Arc::clone(runtime);
+        std::thread::spawn(move || {
+            if let Some(text) = fetch_byok_two_line_brief(&cfg_clone, trigger_label, &plan_snap) {
+                if let Ok(mut session) = rt_clone.session.lock() {
+                    let updated = session.set_coach_tip(Some(text));
+                    let _ = app_clone.emit("session:updated", &updated);
+                }
+            }
+        });
+    }
+}
+
+fn report_sensor_health(
+    handle: &AppHandle,
+    runtime: &SharedRuntime,
+    source: &str,
+    status: &str,
+    detail: impl Into<String>,
+) {
+    if let Ok(mut session) = runtime.session.lock() {
+        let proj = session.set_sensor_health(source, status, detail);
+        let _ = handle.emit("session:updated", &proj);
+    }
+}
+
+fn show_workbench(app: &AppHandle) {
+    if let Some(wb) = app.get_webview_window("workbench") {
+        let _ = wb.unminimize();
+        let _ = wb.show();
+        let _ = wb.set_focus();
+    }
+}
+
+fn setup_tray(app: &AppHandle, runtime: SharedRuntime) -> tauri::Result<()> {
+    let show_console =
+        MenuItem::with_id(app, "show_console", "打开海斗参谋主控台", true, None::<&str>)?;
+    let toggle_click = MenuItem::with_id(
+        app,
+        "toggle_click",
+        "解锁/锁定浮窗点击 (Ctrl+Alt+C)",
+        true,
+        None::<&str>,
+    )?;
+    let toggle_hud = MenuItem::with_id(
+        app,
+        "toggle_hud",
+        "显隐局内浮窗 (Ctrl+Alt+H)",
+        true,
+        None::<&str>,
+    )?;
+    let quit = MenuItem::with_id(app, "quit", "退出 HexTactics", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&show_console, &toggle_click, &toggle_hud, &quit])?;
+
+    let rt_menu = Arc::clone(&runtime);
+    let mut builder = TrayIconBuilder::new()
+        .menu(&menu)
+        .tooltip("HexTactics · 海斗参谋")
+        .on_menu_event(move |app, event| match event.id.as_ref() {
+            "show_console" => show_workbench(app),
+            "toggle_click" => {
+                let _ = dispatch_and_broadcast(
+                    app,
+                    &rt_menu,
+                    SessionCommand::SetOverlayInteractive { interactive: None },
                 );
             }
-            let _ = handle.emit("live:game_snapshot", snapshot);
-
-            if let Some((trigger_label, plan_snap)) = byok_trigger {
-                let cfg_clone = byok_cfg.clone();
-                let app_clone = handle.clone();
-                std::thread::spawn(move || {
-                    if let Some(text) =
-                        fetch_byok_two_line_brief(&cfg_clone, trigger_label, &plan_snap)
-                    {
-                        let _ = app_clone.emit("byok:advice", ByokAdvicePayload { text });
-                    }
-                });
+            "toggle_hud" => {
+                let _ = dispatch_and_broadcast(app, &rt_menu, SessionCommand::ToggleHud);
             }
-        }
+            "quit" => {
+                rt_menu.shutdown.store(true, Ordering::Relaxed);
+                app.exit(0);
+            }
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                show_workbench(tray.app_handle());
+            }
+        });
+
+    if let Some(icon) = app.default_window_icon().cloned() {
+        builder = builder.icon(icon);
     }
+
+    let _ = builder.build(app)?;
+    Ok(())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -303,59 +369,72 @@ pub fn run() {
             .and_then(|mut f| std::io::Write::write_all(&mut f, msg.as_bytes()));
     }));
 
+    let root = resolve_project_root();
+    let stats_db = Arc::new(
+        StatsDb::load_from_root(&root).expect("failed to load HexTactics StatsDb from data/"),
+    );
+
     let sensor_mode = std::env::var("HEXTACTICS_SENSOR_MODE").unwrap_or_default();
     let fixture_scenario = std::env::var("HEXTACTICS_FIXTURE_SCENARIO")
         .unwrap_or_else(|_| "kogmaw_prismatic_open".to_string());
     let is_replay = sensor_mode.eq_ignore_ascii_case("fixture_replay");
+    let mode_label = if is_replay { "fixture_replay" } else { "live" };
 
     let vision_rescan = Arc::new(AtomicBool::new(false));
     let live_rescan = Arc::new(AtomicBool::new(false));
+    let shutdown = Arc::new(AtomicBool::new(false));
 
-    let shared: SharedRuntime = Arc::new(Mutex::new(AppRuntimeState {
-        fixture_replay_mode: is_replay,
+    let runtime: SharedRuntime = Arc::new(AppRuntime {
+        session: Mutex::new(TacticalSession::new(Arc::clone(&stats_db), mode_label)),
         vision_rescan: Arc::clone(&vision_rescan),
         live_rescan: Arc::clone(&live_rescan),
-        ..AppRuntimeState::default()
-    }));
+        shutdown: Arc::clone(&shutdown),
+        fixture_replay_mode: is_replay,
+    });
 
-    let shared_for_hotkey = Arc::clone(&shared);
-    let shared_for_setup = Arc::clone(&shared);
+    let rt_hotkey = Arc::clone(&runtime);
+    let rt_setup = Arc::clone(&runtime);
+    let rt_window = Arc::clone(&runtime);
 
     tauri::Builder::default()
-        .manage(shared)
+        .manage(runtime)
+        .on_window_event(move |win, event| {
+            if win.label() == "workbench" {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    if !rt_window.shutdown.load(Ordering::Relaxed) {
+                        api.prevent_close();
+                        let _ = win.hide();
+                    }
+                }
+            }
+        })
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(move |app_handle, sc, ev| {
                     if ev.state == ShortcutState::Pressed {
-                        handle_global_shortcut(app_handle, &shared_for_hotkey, sc);
+                        handle_global_shortcut(app_handle, &rt_hotkey, sc);
                     }
                 })
                 .build(),
         )
         .invoke_handler(tauri::generate_handler![
-            cmd_lock_augment,
-            cmd_select_hero,
-            cmd_trigger_rescan
+            cmd_get_session,
+            cmd_get_catalog,
+            cmd_dispatch_session,
+            cmd_export_roi_diagnostic
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
 
-            // Register optional manual hotkeys Alt+1..4 / Alt+H / Alt+E / Alt+R
-            let gs = handle.global_shortcut();
-            for key in [
-                Code::Digit1,
-                Code::Digit2,
-                Code::Digit3,
-                Code::Digit4,
-                Code::KeyH,
-                Code::KeyE,
-                Code::KeyX,
-                Code::KeyR,
-            ] {
-                let _ = gs.register(Shortcut::new(Some(Modifiers::ALT), key));
-            }
+            // On non-Windows targets, register Ctrl+Alt global hotkeys once at startup.
+            // On Windows, Thread C dynamically registers/unregisters them based on foreground window
+            // so HexTactics holds zero global hotkeys when the user switches to external desktop apps.
+            #[cfg(not(windows))]
+            register_tactical_shortcuts(&handle);
 
-            // Harden both compact overlay windows (WS_EX_NOACTIVATE + WDA_EXCLUDEFROMCAPTURE)
+            let _ = setup_tray(&handle, Arc::clone(&rt_setup));
+
+            // Harden both compact overlay windows (WS_EX_NOACTIVATE + WDA_EXCLUDEFROMCAPTURE + click-through)
             let mut own_hwnds = Vec::new();
             for label in ["cards-hud", "tactics-drawer"] {
                 if let Some(w) = handle.get_webview_window(label) {
@@ -366,30 +445,49 @@ pub fn run() {
                     }
                 }
             }
+            #[cfg(windows)]
             if let Some(wb) = handle.get_webview_window("workbench") {
                 if let Ok(raw) = wb.hwnd() {
                     own_hwnds.push(raw.0 as isize);
                 }
             }
 
-            let root = resolve_project_root();
             let roi_path = root.join("config").join("rois.json");
             let byok_cfg = ByokConfig::load_from_env_file(&root);
-            let stats_db = StatsDb::load_from_root(&root).ok().map(Arc::new);
-            let loop_shared = Arc::clone(&shared_for_setup);
+            if let Ok(mut session) = rt_setup.session.lock() {
+                session.set_byok_configured(byok_cfg.enabled && !byok_cfg.api_key.trim().is_empty());
+            }
 
-            // Lock-free mpsc channel for 0.00ms wakeup between 35ms Vision thread, 2999 thread, and Presenter!
+            // Lock-free mpsc channel for instant wakeup between Vision, 2999 LiveClient, and Presenter
             let (event_tx, event_rx) = mpsc::channel::<GameEvent>();
 
             if is_replay {
                 let tx_replay = event_tx.clone();
                 let rescan_replay = Arc::clone(&vision_rescan);
+                let stop_replay = Arc::clone(&shutdown);
+                let rt_replay = Arc::clone(&rt_setup);
+                let handle_replay = handle.clone();
                 std::thread::Builder::new()
                     .name("hextactics-replay".to_string())
                     .spawn(move || {
                         std::thread::sleep(Duration::from_millis(500));
                         let mut replay = FixtureReplaySensor::new(fixture_scenario);
-                        loop {
+                        let health = replay.health();
+                        report_sensor_health(
+                            &handle_replay,
+                            &rt_replay,
+                            "vision",
+                            health.status,
+                            health.detail.clone(),
+                        );
+                        report_sensor_health(
+                            &handle_replay,
+                            &rt_replay,
+                            "live_client",
+                            health.status,
+                            health.detail,
+                        );
+                        while !stop_replay.load(Ordering::Relaxed) {
                             if rescan_replay.swap(false, Ordering::Relaxed) {
                                 replay.trigger_rescan();
                             }
@@ -401,52 +499,147 @@ pub fn run() {
                     })
                     .ok();
             } else {
-                // Thread A: Dedicated High-Frequency Vision Thread (35ms active / 120ms idle, zero network stalls!)
+                // Thread A: Dedicated High-Frequency Vision Thread
                 let tx_vision = event_tx.clone();
                 let roi_path_vision = roi_path.clone();
-                let db_vision = stats_db.clone();
+                let db_vision = Arc::clone(&stats_db);
                 let rescan_v = Arc::clone(&vision_rescan);
+                let stop_v = Arc::clone(&shutdown);
+                let rt_v = Arc::clone(&rt_setup);
+                let handle_v = handle.clone();
                 std::thread::Builder::new()
                     .name("hextactics-vision".to_string())
                     .spawn(move || {
                         std::thread::sleep(Duration::from_millis(350));
-                        let Some(db) = db_vision else { return };
-                        let Ok(rl) = HotRoiLoader::load(&roi_path_vision) else {
-                            return;
-                        };
-                        let Ok(mut vision) = WindowsVisionSensor::new(rl, &db.augments) else {
-                            return;
-                        };
-                        loop {
-                            if rescan_v.swap(false, Ordering::Relaxed) {
-                                vision.trigger_rescan();
+                        #[cfg(not(windows))]
+                        {
+                            let _ = (&tx_vision, &roi_path_vision, &db_vision, &rescan_v, &stop_v);
+                            report_sensor_health(
+                                &handle_v,
+                                &rt_v,
+                                "vision",
+                                "unsupported_os",
+                                "当前平台非 Windows，已自动降级为手动/推演模式",
+                            );
+                        }
+                        #[cfg(windows)]
+                        {
+                            let rl = match HotRoiLoader::load(&roi_path_vision) {
+                                Ok(rl) => rl,
+                                Err(e) => {
+                                    report_sensor_health(
+                                        &handle_v,
+                                        &rt_v,
+                                        "vision",
+                                        "error",
+                                        format!("ROI 配置加载失败: {e}"),
+                                    );
+                                    return;
+                                }
+                            };
+                            let mut vision = match WindowsVisionSensor::new(rl, &db_vision.augments)
+                            {
+                                Ok(v) => v,
+                                Err(e) => {
+                                    report_sensor_health(
+                                        &handle_v,
+                                        &rt_v,
+                                        "vision",
+                                        "error",
+                                        format!("视觉/OCR 初始化失败: {e}"),
+                                    );
+                                    return;
+                                }
+                            };
+                            let mut last_health = (
+                                "ok".to_string(),
+                                "WGC/OCR 视觉哨兵就绪".to_string(),
+                            );
+                            report_sensor_health(
+                                &handle_v,
+                                &rt_v,
+                                "vision",
+                                &last_health.0,
+                                last_health.1.clone(),
+                            );
+                            while !stop_v.load(Ordering::Relaxed) {
+                                if rescan_v.swap(false, Ordering::Relaxed) {
+                                    vision.trigger_rescan();
+                                }
+                                for ev in vision.try_poll() {
+                                    let _ = tx_vision.send(ev);
+                                }
+                                let health = vision.health();
+                                let next_health = (health.status.to_string(), health.detail);
+                                if next_health != last_health {
+                                    report_sensor_health(
+                                        &handle_v,
+                                        &rt_v,
+                                        "vision",
+                                        &next_health.0,
+                                        next_health.1.clone(),
+                                    );
+                                    last_health = next_health;
+                                }
+                                std::thread::sleep(vision.recommended_poll_interval());
                             }
-                            for ev in vision.try_poll() {
-                                let _ = tx_vision.send(ev);
-                            }
-                            std::thread::sleep(vision.recommended_poll_interval());
                         }
                     })
                     .ok();
 
-                // Thread B: Dedicated Isolated 2999 LiveClient HTTP Thread (never blocks Vision!)
+                // Thread B: Dedicated Isolated 2999 LiveClient HTTP Thread
                 let tx_live = event_tx.clone();
-                let db_live = stats_db.clone();
+                let db_live = Arc::clone(&stats_db);
                 let rescan_l = Arc::clone(&live_rescan);
+                let stop_l = Arc::clone(&shutdown);
+                let rt_l = Arc::clone(&rt_setup);
+                let handle_l = handle.clone();
                 std::thread::Builder::new()
                     .name("hextactics-live2999".to_string())
                     .spawn(move || {
                         std::thread::sleep(Duration::from_millis(450));
-                        let Some(db) = db_live else { return };
-                        let Ok(mut live) = LiveClient2999Sensor::new(db, None) else {
-                            return;
+                        let mut live = match LiveClient2999Sensor::new(db_live, None) {
+                            Ok(l) => l,
+                            Err(e) => {
+                                report_sensor_health(
+                                    &handle_l,
+                                    &rt_l,
+                                    "live_client",
+                                    "error",
+                                    format!("2999 客户端初始化失败: {e}"),
+                                );
+                                return;
+                            }
                         };
-                        loop {
+                        let mut last_health = (
+                            "idle".to_string(),
+                            "等待英雄联盟对局 (127.0.0.1:2999)".to_string(),
+                        );
+                        report_sensor_health(
+                            &handle_l,
+                            &rt_l,
+                            "live_client",
+                            &last_health.0,
+                            last_health.1.clone(),
+                        );
+                        while !stop_l.load(Ordering::Relaxed) {
                             if rescan_l.swap(false, Ordering::Relaxed) {
                                 live.trigger_rescan();
                             }
                             for ev in live.try_poll() {
                                 let _ = tx_live.send(ev);
+                            }
+                            let health = live.health();
+                            let next_health = (health.status.to_string(), health.detail);
+                            if next_health != last_health {
+                                report_sensor_health(
+                                    &handle_l,
+                                    &rt_l,
+                                    "live_client",
+                                    &next_health.0,
+                                    next_health.1.clone(),
+                                );
+                                last_health = next_health;
                             }
                             std::thread::sleep(Duration::from_millis(850));
                         }
@@ -456,63 +649,90 @@ pub fn run() {
             drop(event_tx);
 
             // Thread C: Instant Event Dispatcher & 180ms Foreground Auto-Hide Presenter
+            let stop_p = Arc::clone(&shutdown);
+            let rt_p = Arc::clone(&rt_setup);
             std::thread::Builder::new()
                 .name("hextactics-presenter".to_string())
                 .spawn(move || {
                     let mut roi_loader = match HotRoiLoader::load(&roi_path) {
                         Ok(l) => l,
-                        Err(_) => return,
+                        Err(e) => {
+                            report_sensor_health(
+                                &handle,
+                                &rt_p,
+                                "vision",
+                                "error",
+                                format!("Presenter ROI 加载失败: {e}"),
+                            );
+                            return;
+                        }
                     };
                     let mut overlay_cache = OverlayLayoutCache::default();
+                    #[cfg(windows)]
+                    let mut shortcuts_active = false;
 
-                    loop {
-                        // Blocks up to 180ms, OR wakes in 0.01ms the instant Vision pushes a Reroll/CardOffer!
+                    while !stop_p.load(Ordering::Relaxed) {
                         if let Ok(first_ev) = event_rx.recv_timeout(Duration::from_millis(180)) {
-                            dispatch_game_event(
-                                first_ev,
-                                &handle,
-                                &loop_shared,
-                                &stats_db,
-                                &byok_cfg,
-                            );
+                            dispatch_sensor_event(first_ev, &handle, &rt_p, &byok_cfg);
                             while let Ok(more_ev) = event_rx.try_recv() {
-                                dispatch_game_event(
-                                    more_ev,
-                                    &handle,
-                                    &loop_shared,
-                                    &stats_db,
-                                    &byok_cfg,
-                                );
+                                dispatch_sensor_event(more_ev, &handle, &rt_p, &byok_cfg);
                             }
                         }
 
-                        let (has_offer, offer_len, show_hud, show_drawer, replay_mode) = loop_shared
+                        let presenter_params = rt_p
+                            .session
                             .lock()
                             .map(|s| {
-                                (
-                                    !s.active_offer.is_empty(),
-                                    s.active_offer.len().max(3),
-                                    s.show_hud,
-                                    s.show_drawer,
-                                    s.fixture_replay_mode,
-                                )
+                                let proj = s.projection();
+                                OverlayPresenterParams {
+                                    has_active_offer: !proj.state.offered_augments.is_empty(),
+                                    offer_card_count: proj.state.offered_augments.len().max(3),
+                                    has_reroll_banner: proj.plan.should_reroll,
+                                    user_show_hud: proj.ui.show_hud,
+                                    user_show_drawer: proj.ui.show_drawer,
+                                    fixture_replay_mode: rt_p.fixture_replay_mode,
+                                    interaction_mode: if proj.ui.overlay_interactive {
+                                        OverlayInteractionMode::Interactive
+                                    } else {
+                                        OverlayInteractionMode::ClickThrough
+                                    },
+                                }
                             })
-                            .unwrap_or((false, 3, true, true, false));
+                            .unwrap_or(OverlayPresenterParams {
+                                has_active_offer: false,
+                                offer_card_count: 3,
+                                has_reroll_banner: false,
+                                user_show_hud: true,
+                                user_show_drawer: false,
+                                fixture_replay_mode: rt_p.fixture_replay_mode,
+                                interaction_mode: OverlayInteractionMode::ClickThrough,
+                            });
 
                         let roi = roi_loader.get();
-                        sync_overlay_windows(
+                        let fg_state = sync_overlay_windows_v2(
                             &handle,
                             roi,
                             &own_hwnds,
-                            OverlaySyncParams {
-                                has_active_offer: has_offer,
-                                offer_card_count: offer_len,
-                                user_show_hud: show_hud,
-                                user_show_drawer: show_drawer,
-                                fixture_replay_mode: replay_mode,
-                            },
+                            presenter_params,
                             &mut overlay_cache,
                         );
+
+                        #[cfg(windows)]
+                        {
+                            let should_hold_shortcuts = matches!(
+                                fg_state,
+                                ForegroundTarget::GameOrTestBench(_) | ForegroundTarget::OwnOverlay
+                            );
+                            if should_hold_shortcuts && !shortcuts_active {
+                                register_tactical_shortcuts(&handle);
+                                shortcuts_active = true;
+                            } else if !should_hold_shortcuts && shortcuts_active {
+                                let _ = handle.global_shortcut().unregister_all();
+                                shortcuts_active = false;
+                            }
+                        }
+                        #[cfg(not(windows))]
+                        let _ = fg_state;
                     }
                 })
                 .ok();
@@ -521,4 +741,62 @@ pub fn run() {
         })
         .run(tauri::generate_context!())
         .expect("error while running HexTactics Tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tactical_shortcuts;
+    use std::collections::HashSet;
+    use tauri_plugin_global_shortcut::{Code, Modifiers};
+
+    #[test]
+    fn tactical_shortcuts_require_ctrl_plus_alt_and_never_single_modifiers() {
+        let shortcuts = tactical_shortcuts();
+        assert_eq!(shortcuts.len(), 9);
+        let expected_mods = Modifiers::CONTROL | Modifiers::ALT;
+        let mut seen_keys = HashSet::new();
+
+        for (mods, key) in shortcuts {
+            assert_eq!(
+                mods, expected_mods,
+                "shortcut {:?} must require exact Ctrl+Alt modifiers",
+                key
+            );
+            assert!(mods.contains(Modifiers::CONTROL));
+            assert!(mods.contains(Modifiers::ALT));
+            assert!(!mods.contains(Modifiers::SHIFT));
+            assert_ne!(mods, Modifiers::ALT);
+            assert_ne!(mods, Modifiers::CONTROL);
+            assert!(seen_keys.insert(key), "duplicate shortcut key {:?}", key);
+        }
+    }
+
+    #[test]
+    fn tactical_shortcuts_never_conflict_with_lol_spell_or_camera_keys() {
+        let forbidden = [
+            Code::KeyQ,
+            Code::KeyW,
+            Code::KeyE,
+            Code::KeyR,
+            Code::KeyD,
+            Code::KeyF,
+            Code::F1,
+            Code::F2,
+            Code::F3,
+            Code::F4,
+            Code::F5,
+            Code::F9,
+            Code::F12,
+            Code::Space,
+            Code::KeyY,
+        ];
+
+        for (_, key) in tactical_shortcuts() {
+            assert!(
+                !forbidden.contains(&key),
+                "shortcut key {:?} conflicts with LoL spell/summoner/camera key",
+                key
+            );
+        }
+    }
 }

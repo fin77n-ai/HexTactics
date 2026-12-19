@@ -1,0 +1,759 @@
+use crate::domain::AugmentRarity;
+use crate::roi::{convert_norm_rect, PixelRect, RoiConfig};
+use crate::sensor::GameEvent;
+use crate::vision::ocr::{tier_to_hint, FrameRecognitionResult, MatchedCardSlot, TitleOcrAdapter};
+use image::imageops::{resize, FilterType};
+use image::RgbaImage;
+use std::path::Path;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+pub fn average_rgb(img: &RgbaImage, rect: PixelRect) -> (u8, u8, u8) {
+    let mut r_sum = 0u64;
+    let mut g_sum = 0u64;
+    let mut b_sum = 0u64;
+    let mut cnt = 0u64;
+
+    let step_x = (rect.w / 24).max(1);
+    let step_y = (rect.h / 6).max(1);
+
+    let max_x = ((rect.x.max(0) as u32) + rect.w).min(img.width());
+    let max_y = ((rect.y.max(0) as u32) + rect.h).min(img.height());
+    let start_x = (rect.x.max(0) as u32).min(max_x);
+    let start_y = (rect.y.max(0) as u32).min(max_y);
+
+    let mut y = start_y;
+    while y < max_y {
+        let mut x = start_x;
+        while x < max_x {
+            let px = img.get_pixel(x, y);
+            r_sum += px[0] as u64;
+            g_sum += px[1] as u64;
+            b_sum += px[2] as u64;
+            cnt += 1;
+            x += step_x;
+        }
+        y += step_y;
+    }
+
+    if cnt == 0 {
+        return (0, 0, 0);
+    }
+    (
+        (r_sum / cnt) as u8,
+        (g_sum / cnt) as u8,
+        (b_sum / cnt) as u8,
+    )
+}
+
+/// Scan horizontal rows inside `tier_box` and return the brightest metallic border strip's RGB.
+/// Handles both real CN League of Legends (`y ≈ 0.180..0.192`) and TestBench (`y ≈ 0.195..0.202`)
+/// without diluting the border color with the dark card interior underneath.
+pub fn peak_border_rgb(img: &RgbaImage, rect: PixelRect) -> (u8, u8, u8) {
+    let max_x = ((rect.x.max(0) as u32) + rect.w).min(img.width());
+    let max_y = ((rect.y.max(0) as u32) + rect.h).min(img.height());
+    let start_x = (rect.x.max(0) as u32).min(max_x);
+    let start_y = (rect.y.max(0) as u32).min(max_y);
+    let step_x = (rect.w / 24).max(1);
+
+    let mut best_rgb = (0u8, 0u8, 0u8);
+    let mut best_luma = -1.0f64;
+
+    let mut y = start_y;
+    while y < max_y {
+        let mut r_sum = 0u64;
+        let mut g_sum = 0u64;
+        let mut b_sum = 0u64;
+        let mut cnt = 0u64;
+        let mut x = start_x;
+        while x < max_x {
+            let px = img.get_pixel(x, y);
+            r_sum += px[0] as u64;
+            g_sum += px[1] as u64;
+            b_sum += px[2] as u64;
+            cnt += 1;
+            x += step_x;
+        }
+        if let Some(r_avg) = r_sum.checked_div(cnt) {
+            let r = r_avg as u8;
+            let g = (g_sum / cnt) as u8;
+            let b = (b_sum / cnt) as u8;
+            let luma = 0.299 * (r as f64) + 0.587 * (g as f64) + 0.114 * (b as f64);
+            if luma > best_luma {
+                best_luma = luma;
+                best_rgb = (r, g, b);
+            }
+        }
+        y += 2;
+    }
+    best_rgb
+}
+
+pub fn classify_tier(rgb: (u8, u8, u8)) -> Option<AugmentRarity> {
+    let (r, g, b) = (rgb.0 as i32, rgb.1 as i32, rgb.2 as i32);
+    // Prismatic: strong purple/magenta dominance
+    if b >= 160 && (b - g) >= 35 && r >= 120 {
+        return Some(AugmentRarity::Prismatic);
+    }
+    // Gold: saturated gold (R - B >= 65) OR real CN bright champagne-gold border (RGB ~247,239,218)
+    if (r >= 165 && (r - b) >= 65 && g >= 120)
+        || (r >= 205 && g >= 190 && (r - b) >= 20 && r >= g && g > b)
+    {
+        return Some(AugmentRarity::Gold);
+    }
+    // Silver: cool neutral/bright white-silver metallic border (RGB ~160..255)
+    if r >= 130 && g >= 135 && b >= 135 && (r - b).abs() <= 40 {
+        return Some(AugmentRarity::Silver);
+    }
+    None
+}
+
+pub type LayoutCandidates = Vec<(&'static str, Vec<Option<AugmentRarity>>)>;
+
+/// Fast (~0.05ms) border-tier layout gate: returns candidate layouts ordered by confidence,
+/// or `None` when the frame is an idle battlefield screen with no augment cards.
+pub fn detect_candidate_layouts(
+    frame: &RgbaImage,
+    roi: &RoiConfig,
+) -> Option<LayoutCandidates> {
+    let win_w = frame.width();
+    let win_h = frame.height();
+
+    let tiers_4: Vec<Option<AugmentRarity>> = roi
+        .layouts
+        .get("cards_4")
+        .map(|slots| {
+            slots
+                .iter()
+                .map(|s| {
+                    classify_tier(peak_border_rgb(
+                        frame,
+                        convert_norm_rect(&s.tier_box, win_w, win_h),
+                    ))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let tiers_3: Vec<Option<AugmentRarity>> = roi
+        .layouts
+        .get("cards_3")
+        .map(|slots| {
+            slots
+                .iter()
+                .map(|s| {
+                    classify_tier(peak_border_rgb(
+                        frame,
+                        convert_norm_rect(&s.tier_box, win_w, win_h),
+                    ))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let known_4 = tiers_4.iter().filter(|t| t.is_some()).count();
+    let known_3 = tiers_3.iter().filter(|t| t.is_some()).count();
+
+    // Idle battle screen gate: neither 4-card nor 3-card metallic borders are present
+    if known_4 < 3 && known_3 < 2 {
+        return None;
+    }
+
+    if known_4 >= 3 && known_4 > known_3 {
+        Some(vec![("cards_4", tiers_4), ("cards_3", tiers_3)])
+    } else {
+        Some(vec![("cards_3", tiers_3), ("cards_4", tiers_4)])
+    }
+}
+
+/// 16x16 center-cropped RGB descriptor for zero-hook HUD icon template matching (ZNCC).
+#[derive(Debug, Clone)]
+pub struct IconSignature {
+    raw_rgb: Vec<f32>,
+    norm_vec: Vec<f32>,
+}
+
+impl IconSignature {
+    pub fn from_rect(img: &RgbaImage, rect: PixelRect) -> Self {
+        if img.width() == 0 || img.height() == 0 {
+            return Self {
+                raw_rgb: vec![0.0; 16 * 16 * 3],
+                norm_vec: vec![0.0; 16 * 16 * 3],
+            };
+        }
+        let sx = (rect.x.max(0) as u32).min(img.width().saturating_sub(1));
+        let sy = (rect.y.max(0) as u32).min(img.height().saturating_sub(1));
+        let avail_w = img.width().saturating_sub(sx).max(1);
+        let avail_h = img.height().saturating_sub(sy).max(1);
+        let sw = rect.w.max(1).min(avail_w);
+        let sh = rect.h.max(1).min(avail_h);
+
+        let inset_x = (sw as f32 * 0.15) as u32;
+        let inset_y = (sh as f32 * 0.15) as u32;
+        let ix = (sx + inset_x).min(img.width().saturating_sub(1));
+        let iy = (sy + inset_y).min(img.height().saturating_sub(1));
+        let iw = sw
+            .saturating_sub(inset_x * 2)
+            .max(1)
+            .min(img.width().saturating_sub(ix).max(1));
+        let ih = sh
+            .saturating_sub(inset_y * 2)
+            .max(1)
+            .min(img.height().saturating_sub(iy).max(1));
+
+        let sub = image::imageops::crop_imm(img, ix, iy, iw, ih).to_image();
+        let thumb = resize(&sub, 16, 16, FilterType::Triangle);
+
+        let mut raw_rgb = Vec::with_capacity(16 * 16 * 3);
+        for px in thumb.pixels() {
+            raw_rgb.push(px[0] as f32);
+            raw_rgb.push(px[1] as f32);
+            raw_rgb.push(px[2] as f32);
+        }
+
+        let mean = raw_rgb.iter().copied().sum::<f32>() / (raw_rgb.len() as f32);
+        let mut norm_vec: Vec<f32> = raw_rgb.iter().map(|v| *v - mean).collect();
+        let norm = norm_vec.iter().map(|v| v * v).sum::<f32>().sqrt();
+        if norm > 1e-4 {
+            for v in &mut norm_vec {
+                *v /= norm;
+            }
+        }
+
+        Self { raw_rgb, norm_vec }
+    }
+
+    pub fn mean_abs_diff(&self, other: &Self) -> f32 {
+        if self.raw_rgb.len() != other.raw_rgb.len() || self.raw_rgb.is_empty() {
+            return 0.0;
+        }
+        let sum: f32 = self
+            .raw_rgb
+            .iter()
+            .zip(other.raw_rgb.iter())
+            .map(|(a, b)| (a - b).abs())
+            .sum();
+        sum / (self.raw_rgb.len() as f32)
+    }
+
+    pub fn zncc_similarity(&self, other: &Self) -> f32 {
+        self.norm_vec
+            .iter()
+            .zip(other.norm_vec.iter())
+            .map(|(a, b)| a * b)
+            .sum()
+    }
+}
+
+fn slot_highlight_luma(img: &RgbaImage, card_rect: PixelRect, tier_rect: PixelRect) -> f64 {
+    let (cr, cg, cb) = average_rgb(img, card_rect);
+    let (tr, tg, tb) = average_rgb(img, tier_rect);
+    let card_luma = 0.299 * (cr as f64) + 0.587 * (cg as f64) + 0.114 * (cb as f64);
+    let tier_luma = 0.299 * (tr as f64) + 0.587 * (tg as f64) + 0.114 * (tb as f64);
+    card_luma * 0.55 + tier_luma * 0.45
+}
+
+/// Ultra-fast 24x6 mean-centered glyph fingerprint of `title_box` (~0.01ms to compute).
+/// Invariant to uniform hover brightness changes, yet spikes immediately when card title text changes on Reroll!
+#[derive(Debug, Clone)]
+pub struct TitleFingerprint {
+    centered_luma: [f32; 144],
+}
+
+impl TitleFingerprint {
+    pub fn from_rect(img: &RgbaImage, rect: PixelRect) -> Self {
+        if img.width() == 0 || img.height() == 0 {
+            return Self {
+                centered_luma: [0.0f32; 144],
+            };
+        }
+        let sx = (rect.x.max(0) as u32).min(img.width().saturating_sub(1));
+        let sy = (rect.y.max(0) as u32).min(img.height().saturating_sub(1));
+        let sw = rect.w.min(img.width().saturating_sub(sx)).max(1);
+        let sh = rect.h.min(img.height().saturating_sub(sy)).max(1);
+
+        let mut vals = [0.0f32; 144];
+        let mut sum = 0.0f32;
+        let mut idx = 0usize;
+        for gy in 0..6u32 {
+            let py = sy + ((gy * 2 + 1) * sh) / 12;
+            let y_clamped = py.min(img.height() - 1);
+            for gx in 0..24u32 {
+                let px = sx + ((gx * 2 + 1) * sw) / 48;
+                let x_clamped = px.min(img.width() - 1);
+                let p = img.get_pixel(x_clamped, y_clamped);
+                let luma = 0.299 * (p[0] as f32) + 0.587 * (p[1] as f32) + 0.114 * (p[2] as f32);
+                vals[idx] = luma;
+                sum += luma;
+                idx += 1;
+            }
+        }
+        let mean = sum / 144.0;
+        for v in &mut vals {
+            *v -= mean;
+        }
+        Self {
+            centered_luma: vals,
+        }
+    }
+
+    pub fn glyph_diff(&self, other: &Self) -> f32 {
+        let mut acc = 0.0f32;
+        for (a, b) in self.centered_luma.iter().zip(other.centered_luma.iter()) {
+            acc += (a - b).abs();
+        }
+        acc / 144.0
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct OfferVisualTracker {
+    pub layout_key: String,
+    pub offered_ids: Vec<String>,
+    pub candidate_icons: Vec<IconSignature>,
+    pub title_fps: Vec<TitleFingerprint>,
+    pub baseline_luma: Vec<f64>,
+    pub baseline_tiers: Vec<Option<AugmentRarity>>,
+    pub pre_pick_hud_icons: Vec<IconSignature>,
+    pub last_hovered_slot: Option<usize>,
+}
+
+impl OfferVisualTracker {
+    pub fn capture_initial(
+        frame: &RgbaImage,
+        roi: &RoiConfig,
+        layout_key: &str,
+        offered_ids: Vec<String>,
+    ) -> Option<Self> {
+        let slots = roi.layouts.get(layout_key)?;
+        let w = frame.width();
+        let h = frame.height();
+
+        let candidate_icons = slots
+            .iter()
+            .map(|s| IconSignature::from_rect(frame, convert_norm_rect(&s.icon_box, w, h)))
+            .collect();
+        let title_fps = slots
+            .iter()
+            .map(|s| TitleFingerprint::from_rect(frame, convert_norm_rect(&s.title_box, w, h)))
+            .collect();
+        let baseline_luma = slots
+            .iter()
+            .map(|s| {
+                slot_highlight_luma(
+                    frame,
+                    convert_norm_rect(&s.card_box, w, h),
+                    convert_norm_rect(&s.tier_box, w, h),
+                )
+            })
+            .collect();
+        let baseline_tiers = slots
+            .iter()
+            .map(|s| {
+                classify_tier(peak_border_rgb(
+                    frame,
+                    convert_norm_rect(&s.tier_box, w, h),
+                ))
+            })
+            .collect();
+        let pre_pick_hud_icons = roi
+            .owned_hud_slots
+            .iter()
+            .map(|hs| IconSignature::from_rect(frame, convert_norm_rect(&hs.as_norm_box(), w, h)))
+            .collect();
+
+        Some(Self {
+            layout_key: layout_key.to_string(),
+            offered_ids,
+            candidate_icons,
+            title_fps,
+            baseline_luma,
+            baseline_tiers,
+            pre_pick_hud_icons,
+            last_hovered_slot: None,
+        })
+    }
+
+    /// Update hovered/clicked card glow relative to baseline while the modal remains open.
+    pub fn update_hover_glow(&mut self, frame: &RgbaImage, roi: &RoiConfig) {
+        let Some(slots) = roi.layouts.get(&self.layout_key) else {
+            return;
+        };
+        if slots.len() != self.baseline_luma.len() || slots.is_empty() {
+            return;
+        }
+        let w = frame.width();
+        let h = frame.height();
+
+        let deltas: Vec<f64> = slots
+            .iter()
+            .enumerate()
+            .map(|(idx, s)| {
+                let cur = slot_highlight_luma(
+                    frame,
+                    convert_norm_rect(&s.card_box, w, h),
+                    convert_norm_rect(&s.tier_box, w, h),
+                );
+                cur - self.baseline_luma[idx]
+            })
+            .collect();
+
+        let mean_delta = deltas.iter().copied().sum::<f64>() / (deltas.len() as f64);
+        let mut best_idx = 0usize;
+        let mut best_rel = f64::MIN;
+        for (i, d) in deltas.iter().enumerate() {
+            let rel = *d - mean_delta;
+            if rel > best_rel {
+                best_rel = rel;
+                best_idx = i;
+            }
+        }
+        if best_rel >= 3.2 {
+            self.last_hovered_slot = Some(best_idx);
+        }
+    }
+
+    /// Resolve which card was picked after the modal closes:
+    /// 1. Check bottom-left `owned_hud_slots` for a newly landed augment icon matching a candidate `icon_box` via ZNCC;
+    /// 2. Fall back to `last_hovered_slot` (HUD-scale independent!).
+    pub fn resolve_picked_augment(&self, post_frame: &RgbaImage, roi: &RoiConfig) -> Option<String> {
+        let w = post_frame.width();
+        let h = post_frame.height();
+
+        let mut best_hud_match: Option<(usize, f32)> = None;
+        for (slot_idx, hs) in roi.owned_hud_slots.iter().enumerate() {
+            let cur_sig =
+                IconSignature::from_rect(post_frame, convert_norm_rect(&hs.as_norm_box(), w, h));
+            let changed = self
+                .pre_pick_hud_icons
+                .get(slot_idx)
+                .map(|prev| cur_sig.mean_abs_diff(prev) >= 12.0)
+                .unwrap_or(false);
+            if !changed {
+                continue;
+            }
+
+            let mut scores: Vec<(usize, f32)> = self
+                .candidate_icons
+                .iter()
+                .enumerate()
+                .map(|(cand_idx, cand_sig)| (cand_idx, cur_sig.zncc_similarity(cand_sig)))
+                .collect();
+            scores.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+
+            if let Some(&(top_idx, top_sim)) = scores.first() {
+                let runner_up = scores.get(1).map(|s| s.1).unwrap_or(-1.0);
+                if top_sim >= 0.38
+                    && (top_sim - runner_up) >= 0.05
+                    && best_hud_match.map(|(_, s)| top_sim > s).unwrap_or(true)
+                {
+                    best_hud_match = Some((top_idx, top_sim));
+                }
+            }
+        }
+
+        if let Some((picked_idx, _)) = best_hud_match {
+            return self.offered_ids.get(picked_idx).cloned();
+        }
+        if let Some(hover_idx) = self.last_hovered_slot {
+            return self.offered_ids.get(hover_idx).cloned();
+        }
+        None
+    }
+}
+
+struct PendingPickCheck {
+    tracker: OfferVisualTracker,
+    dismissed_at: Instant,
+}
+
+/// 100% Cross-Platform Offer Tracker Pipeline:
+/// Decoupled from Win32 capture & WinRT OCR via `TitleOcrAdapter` so the entire state machine
+/// (idle gate, 3/4-card detection, incremental same-tier reroll, hover-flicker guard, and
+/// post-close auto-pick resolution) compiles and tests cleanly on macOS, Linux, and Windows.
+pub struct OfferTrackerPipeline<O: TitleOcrAdapter> {
+    ocr: O,
+    active_tracker: Option<OfferVisualTracker>,
+    pending_pick: Option<PendingPickCheck>,
+}
+
+impl<O: TitleOcrAdapter> OfferTrackerPipeline<O> {
+    pub fn new(ocr: O) -> Self {
+        Self {
+            ocr,
+            active_tracker: None,
+            pending_pick: None,
+        }
+    }
+
+    pub fn ocr(&self) -> &O {
+        &self.ocr
+    }
+
+    pub fn active_tracker(&self) -> Option<&OfferVisualTracker> {
+        self.active_tracker.as_ref()
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.active_tracker.is_some() || self.pending_pick.is_some()
+    }
+
+    pub fn recommended_poll_interval(&self) -> Duration {
+        if self.is_active() {
+            Duration::from_millis(35)
+        } else {
+            Duration::from_millis(120)
+        }
+    }
+
+    /// Recognize a full frame using the fast border-tier gate + `TitleOcrAdapter`.
+    pub fn recognize_frame(&self, frame: &RgbaImage, roi: &RoiConfig) -> FrameRecognitionResult {
+        let t0 = Instant::now();
+        let win_w = frame.width();
+        let win_h = frame.height();
+
+        let Some(candidate_order) = detect_candidate_layouts(frame, roi) else {
+            return FrameRecognitionResult {
+                layout_name: None,
+                cards: Vec::new(),
+                elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            };
+        };
+
+        for (layout_key, pre_tiers) in candidate_order {
+            let Some(slots) = roi.layouts.get(layout_key) else {
+                continue;
+            };
+            if slots.is_empty() {
+                continue;
+            }
+
+            let ocr_inputs: Vec<(PixelRect, String)> = slots
+                .iter()
+                .enumerate()
+                .map(|(idx, slot)| {
+                    (
+                        convert_norm_rect(&slot.title_box, win_w, win_h),
+                        tier_to_hint(pre_tiers.get(idx).copied().flatten()),
+                    )
+                })
+                .collect();
+
+            let recognized = self.ocr.recognize_titles(frame, &ocr_inputs);
+            let matched_cards: Vec<MatchedCardSlot> = recognized
+                .into_iter()
+                .enumerate()
+                .filter_map(|(idx, opt)| {
+                    opt.map(|mut m| {
+                        m.slot = slots[idx].slot;
+                        m
+                    })
+                })
+                .collect();
+
+            if matched_cards.len() == slots.len() {
+                return FrameRecognitionResult {
+                    layout_name: Some(layout_key.to_string()),
+                    cards: matched_cards,
+                    elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+                };
+            }
+        }
+
+        FrameRecognitionResult {
+            layout_name: None,
+            cards: Vec::new(),
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+        }
+    }
+
+    pub fn recognize_image_file(
+        &self,
+        image_path: &Path,
+        roi: &RoiConfig,
+    ) -> Result<FrameRecognitionResult, String> {
+        let dyn_img = image::open(image_path)
+            .map_err(|e| format!("Failed to open {}: {e}", image_path.display()))?;
+        let rgba = dyn_img.to_rgba8();
+        Ok(self.recognize_frame(&rgba, roi))
+    }
+
+    /// Process a captured RGBA frame through the full offer-tracking state machine.
+    pub fn process_frame(
+        &mut self,
+        frame: &RgbaImage,
+        roi: &RoiConfig,
+        rescan: bool,
+    ) -> Vec<GameEvent> {
+        let win_w = frame.width();
+        let win_h = frame.height();
+
+        // Ultra-fast incremental Reroll & Hover check while an OfferFrame is already open!
+        if !rescan {
+            if let Some(mut tracker) = self.active_tracker.take() {
+                if let Some(slots) = roi.layouts.get(&tracker.layout_key) {
+                    let cur_tiers: Vec<Option<AugmentRarity>> = slots
+                        .iter()
+                        .map(|s| {
+                            classify_tier(peak_border_rgb(
+                                frame,
+                                convert_norm_rect(&s.tier_box, win_w, win_h),
+                            ))
+                        })
+                        .collect();
+                    let visible_cnt = cur_tiers.iter().filter(|t| t.is_some()).count();
+
+                    // Modal is still on screen! Check per-slot TitleFingerprint for instant Reroll detection
+                    if visible_cnt + 1 >= slots.len() {
+                        let mut changed_indices = Vec::new();
+                        let mut new_fps = Vec::with_capacity(slots.len());
+
+                        for (idx, s) in slots.iter().enumerate() {
+                            let fp = TitleFingerprint::from_rect(
+                                frame,
+                                convert_norm_rect(&s.title_box, win_w, win_h),
+                            );
+                            let tier_diff = cur_tiers.get(idx).copied().flatten()
+                                != tracker.baseline_tiers.get(idx).copied().flatten();
+                            let glyph_diff = tracker
+                                .title_fps
+                                .get(idx)
+                                .map(|old| fp.glyph_diff(old))
+                                .unwrap_or(99.0);
+                            if tier_diff || glyph_diff >= 4.2 {
+                                changed_indices.push(idx);
+                            }
+                            new_fps.push(fp);
+                        }
+
+                        if changed_indices.is_empty() {
+                            tracker.update_hover_glow(frame, roi);
+                            self.active_tracker = Some(tracker);
+                            return Vec::new();
+                        }
+
+                        // One or more slots rerolled -> OCR ONLY the changed slot(s)!
+                        let subset: Vec<(PixelRect, String)> = changed_indices
+                            .iter()
+                            .map(|&idx| {
+                                let s = &slots[idx];
+                                (
+                                    convert_norm_rect(&s.title_box, win_w, win_h),
+                                    tier_to_hint(cur_tiers.get(idx).copied().flatten()),
+                                )
+                            })
+                            .collect();
+
+                        let ocr_hits = self.ocr.recognize_titles(frame, &subset);
+                        let mut any_id_updated = false;
+
+                        for (hit_pos, &slot_idx) in changed_indices.iter().enumerate() {
+                            if let Some(Some(matched)) = ocr_hits.get(hit_pos) {
+                                tracker.title_fps[slot_idx] = new_fps[slot_idx].clone();
+                                tracker.baseline_tiers[slot_idx] = matched.detected_tier;
+                                tracker.candidate_icons[slot_idx] = IconSignature::from_rect(
+                                    frame,
+                                    convert_norm_rect(&slots[slot_idx].icon_box, win_w, win_h),
+                                );
+                                tracker.baseline_luma[slot_idx] = slot_highlight_luma(
+                                    frame,
+                                    convert_norm_rect(&slots[slot_idx].card_box, win_w, win_h),
+                                    convert_norm_rect(&slots[slot_idx].tier_box, win_w, win_h),
+                                );
+                                if tracker.offered_ids[slot_idx] != matched.augment_id {
+                                    tracker.offered_ids[slot_idx] = matched.augment_id.clone();
+                                    any_id_updated = true;
+                                }
+                            }
+                        }
+
+                        // Reroll/hover-flicker race fix:
+                        // Hovering over a card to click its reroll dice must NOT leave a stale
+                        // `last_hovered_slot` that triggers a bogus auto-pick when cards refresh!
+                        if any_id_updated {
+                            tracker.last_hovered_slot = None;
+                            let updated_ids = tracker.offered_ids.clone();
+                            self.active_tracker = Some(tracker);
+                            let now_ms = SystemTime::now()
+                                .duration_since(UNIX_EPOCH)
+                                .map(|d| d.as_millis() as u64)
+                                .unwrap_or(0);
+                            return vec![GameEvent::CardOffer {
+                                offered_ids: updated_ids,
+                                timestamp_ms: now_ms,
+                            }];
+                        }
+
+                        tracker.update_hover_glow(frame, roi);
+                        self.active_tracker = Some(tracker);
+                        return Vec::new();
+                    }
+                }
+                self.active_tracker = Some(tracker);
+            }
+        }
+
+        let res = self.recognize_frame(frame, roi);
+
+        if res.cards.len() >= 3 {
+            self.pending_pick = None;
+            let layout_key = res.layout_name.clone().unwrap_or_else(|| {
+                if res.cards.len() == 4 {
+                    "cards_4"
+                } else {
+                    "cards_3"
+                }
+                .to_string()
+            });
+            let ids: Vec<String> = res.cards.into_iter().map(|c| c.augment_id).collect();
+            let is_changed = self
+                .active_tracker
+                .as_ref()
+                .map(|t| t.offered_ids != ids)
+                .unwrap_or(true);
+
+            if rescan || is_changed {
+                let mut new_tracker =
+                    OfferVisualTracker::capture_initial(frame, roi, &layout_key, ids.clone());
+                if let Some(ref mut nt) = new_tracker {
+                    nt.update_hover_glow(frame, roi);
+                }
+                self.active_tracker = new_tracker;
+                let now_ms = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| d.as_millis() as u64)
+                    .unwrap_or(0);
+                return vec![GameEvent::CardOffer {
+                    offered_ids: ids,
+                    timestamp_ms: now_ms,
+                }];
+            } else if let Some(ref mut tracker) = self.active_tracker {
+                tracker.update_hover_glow(frame, roi);
+            }
+            return Vec::new();
+        }
+
+        // Modal is NOT visible on this frame:
+        let mut events = Vec::new();
+        if let Some(tracker) = self.active_tracker.take() {
+            self.pending_pick = Some(PendingPickCheck {
+                tracker,
+                dismissed_at: Instant::now(),
+            });
+            events.push(GameEvent::OfferDismissed);
+            return events;
+        }
+
+        // 320ms settle check after modal closed -> resolve which card the player clicked!
+        if let Some(ref pending) = self.pending_pick {
+            if pending.dismissed_at.elapsed() >= Duration::from_millis(320) {
+                let picked = pending.tracker.resolve_picked_augment(frame, roi);
+                self.pending_pick = None;
+                if let Some(augment_id) = picked {
+                    events.push(GameEvent::CardAutoPicked { augment_id });
+                }
+            }
+        }
+
+        events
+    }
+}

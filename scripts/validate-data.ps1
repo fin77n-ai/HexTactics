@@ -1,4 +1,7 @@
 #Requires -Version 5.1
+param(
+    [switch]$UpdateRecipes
+)
 $ErrorActionPreference = "Stop"
 
 $RootDir    = Resolve-Path (Join-Path $PSScriptRoot "..")
@@ -35,43 +38,72 @@ foreach ($Prop in $ItemProps) {
     }
 }
 
-# Invert item_metadata.json 'into' edges to build direct component map for GrayscreenBrief
-foreach ($Prop in $ItemProps) {
-    $CompId = "$($Prop.Name)"
-    if ($Prop.Value.into) {
-        foreach ($TargetId in $Prop.Value.into) {
-            $Tid = "$TargetId"
-            if ($ValidItemIds.ContainsKey($Tid)) {
-                if (-not $ReverseFrom[$Tid].Contains($CompId)) {
-                    $ReverseFrom[$Tid].Add($CompId)
+$Errors = New-Object System.Collections.Generic.List[string]
+
+if ($UpdateRecipes) {
+    # Invert item_metadata.json 'into' edges to build direct component map for GrayscreenBrief
+    foreach ($Prop in $ItemProps) {
+        $CompId = "$($Prop.Name)"
+        if ($Prop.Value.into) {
+            foreach ($TargetId in $Prop.Value.into) {
+                $Tid = "$TargetId"
+                if ($ValidItemIds.ContainsKey($Tid) -and $Tid -ne $CompId) {
+                    if (-not $ReverseFrom[$Tid].Contains($CompId)) {
+                        $ReverseFrom[$Tid].Add($CompId)
+                    }
                 }
+            }
+        }
+    }
+
+    $RecipeDict = [ordered]@{}
+    foreach ($Id in ($ValidItemIds.Keys | Sort-Object { [int]$_ })) {
+        $CompObjs = @()
+        foreach ($Cid in ($ReverseFrom[$Id] | Sort-Object { -1 * $ItemTotals[$_] })) {
+            $CompObjs += [ordered]@{
+                id    = $Cid
+                name  = $ValidItemIds[$Cid]
+                total = $ItemTotals[$Cid]
+            }
+        }
+        $RecipeDict[$Id] = [ordered]@{
+            name       = $ValidItemIds[$Id]
+            total      = $ItemTotals[$Id]
+            components = $CompObjs
+        }
+    }
+    $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllText($RecipeOut, ($RecipeDict | ConvertTo-Json -Depth 6), $Utf8NoBom)
+    Write-Host "[INFO] Updated $RecipeOut from item_metadata.json (-UpdateRecipes)." -ForegroundColor Cyan
+} else {
+    if (-not (Test-Path $RecipeOut)) {
+        $Errors.Add("Missing data/aramhex/item_recipes.json (run scripts/validate-data.ps1 -UpdateRecipes to generate)")
+    } else {
+        $RecipeText = [System.IO.File]::ReadAllText($RecipeOut, [System.Text.Encoding]::UTF8)
+        if ([string]::IsNullOrWhiteSpace($RecipeText)) {
+            $Errors.Add("data/aramhex/item_recipes.json is empty")
+        } else {
+            $RecipeDoc = $RecipeText | ConvertFrom-Json
+            $RecipeCount = 0
+            foreach ($RProp in $RecipeDoc.PSObject.Properties) {
+                $RecipeCount++
+                $Rid = "$($RProp.Name)"
+                if ($RProp.Value.components) {
+                    foreach ($Comp in $RProp.Value.components) {
+                        if ("$($Comp.id)" -eq $Rid) {
+                            $Errors.Add("item_recipes.json self-cycle detected for item ID: $Rid")
+                        }
+                    }
+                }
+            }
+            if ($RecipeCount -eq 0) {
+                $Errors.Add("data/aramhex/item_recipes.json contains 0 entries")
             }
         }
     }
 }
 
-$RecipeDict = [ordered]@{}
-foreach ($Id in ($ValidItemIds.Keys | Sort-Object { [int]$_ })) {
-    $CompObjs = @()
-    foreach ($Cid in ($ReverseFrom[$Id] | Sort-Object { -1 * $ItemTotals[$_] })) {
-        $CompObjs += [ordered]@{
-            id    = $Cid
-            name  = $ValidItemIds[$Cid]
-            total = $ItemTotals[$Cid]
-        }
-    }
-    $RecipeDict[$Id] = [ordered]@{
-        name       = $ValidItemIds[$Id]
-        total      = $ItemTotals[$Id]
-        components = $CompObjs
-    }
-}
-$Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-[System.IO.File]::WriteAllText($RecipeOut, ($RecipeDict | ConvertTo-Json -Depth 6), $Utf8NoBom)
-
-Write-Host "[INFO] Loaded $($ValidAugIds.Count) CN augments & $($ValidItemIds.Count) items (built reverse recipes -> item_recipes.json)." -ForegroundColor Cyan
-
-$Errors = New-Object System.Collections.Generic.List[string]
+Write-Host "[INFO] Loaded $($ValidAugIds.Count) CN augments & $($ValidItemIds.Count) items." -ForegroundColor Cyan
 
 # Structural Data Purity Gate: forbid regular ARAM, require pure aram-mayhem (173/173 heroes)
 if (Test-Path $ForbiddenAramFile) {
@@ -141,6 +173,11 @@ if ($TracksDoc.global_rules) {
 }
 
 foreach ($Track in $TracksDoc.tracks) {
+    foreach ($ReqField in @("id", "name", "core_item_ids", "pivot_augment_ids", "synergy_augment_ids", "anti_trap_augment_ids")) {
+        if (-not $Track.PSObject.Properties[$ReqField]) {
+            $Errors.Add("Track [$($Track.id)] missing required schema field: $ReqField")
+        }
+    }
     foreach ($Aid in $Track.pivot_augment_ids) {
         if (-not $ValidAugIds.ContainsKey("$Aid")) { $Errors.Add("Track [$($Track.id)] unknown pivot_augment_id: $Aid") }
     }

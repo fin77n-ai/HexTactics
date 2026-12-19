@@ -14,6 +14,8 @@ pub struct BoardSnapshotPatch {
     pub hero_id: Option<String>,
     #[serde(rename = "isDead")]
     pub is_dead: bool,
+    #[serde(rename = "respawnTimer", default)]
+    pub respawn_timer: f64,
     #[serde(rename = "currentGold")]
     pub current_gold: f64,
     #[serde(rename = "gameTimeSeconds")]
@@ -41,11 +43,23 @@ pub enum GameEvent {
     },
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SensorHealthReport {
+    pub status: &'static str,
+    pub detail: String,
+}
+
 /// Deep module seam (SPEC §2):
 /// Unifies live Windows capture/2999 polling and offline deterministic fixture replay.
 pub trait ObservationSource: Send {
     fn try_poll(&mut self) -> Vec<GameEvent>;
     fn trigger_rescan(&mut self);
+    fn health(&self) -> SensorHealthReport {
+        SensorHealthReport {
+            status: "ok",
+            detail: String::new(),
+        }
+    }
 }
 
 /// Adapter B: Offline deterministic replay sensor (`HEXTACTICS_SENSOR_MODE=fixture_replay`).
@@ -76,6 +90,7 @@ impl FixtureReplaySensor {
                     snapshot: BoardSnapshotPatch {
                         hero_id: Some("42".to_string()),
                         is_dead: false,
+                        respawn_timer: 0.0,
                         current_gold: 1400.0,
                         game_time_seconds: 210.0,
                         owned_item_ids: vec!["3070".to_string()],
@@ -93,6 +108,7 @@ impl FixtureReplaySensor {
                 snapshot: BoardSnapshotPatch {
                     hero_id: Some("96".to_string()),
                     is_dead: true,
+                    respawn_timer: 18.0,
                     current_gold: 1650.0,
                     game_time_seconds: 615.0,
                     owned_item_ids: vec!["1043".to_string()],
@@ -119,6 +135,7 @@ impl FixtureReplaySensor {
                         snapshot: BoardSnapshotPatch {
                             hero_id: Some("96".to_string()),
                             is_dead: false,
+                            respawn_timer: 0.0,
                             current_gold: 1400.0,
                             game_time_seconds: 45.0,
                             owned_item_ids: vec!["1043".to_string()],
@@ -153,5 +170,12 @@ impl ObservationSource for FixtureReplaySensor {
 
     fn trigger_rescan(&mut self) {
         self.rescan_requested = true;
+    }
+
+    fn health(&self) -> SensorHealthReport {
+        SensorHealthReport {
+            status: "ok",
+            detail: format!("fixture_replay:{}", self.scenario),
+        }
     }
 }

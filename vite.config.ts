@@ -35,7 +35,6 @@ function serveStaticDir(prefix: string, rootDir: string) {
 function hextacticsDataPlugin(): Plugin {
   const dataDir = path.resolve(__dirname, 'data');
   const configDir = path.resolve(__dirname, 'config');
-  const distDir = path.resolve(__dirname, 'dist');
 
   return {
     name: 'hextactics-data-plugin',
@@ -46,15 +45,6 @@ function hextacticsDataPlugin(): Plugin {
     configurePreviewServer(server) {
       server.middlewares.use(serveStaticDir('/data/', dataDir));
       server.middlewares.use(serveStaticDir('/config/', configDir));
-    },
-    closeBundle() {
-      if (!fs.existsSync(distDir)) return;
-      if (fs.existsSync(dataDir)) {
-        fs.cpSync(dataDir, path.join(distDir, 'data'), { recursive: true });
-      }
-      if (fs.existsSync(configDir)) {
-        fs.cpSync(configDir, path.join(distDir, 'config'), { recursive: true });
-      }
     },
   };
 }

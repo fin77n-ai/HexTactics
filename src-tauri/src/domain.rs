@@ -8,6 +8,8 @@ pub enum StatBand {
     Top,
 }
 
+pub type RatingBand = StatBand;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AugmentRarity {
@@ -31,6 +33,7 @@ pub enum CardTagType {
     Synergy,
     Trap,
     StatHigh,
+    Quest,
     Neutral,
 }
 
@@ -272,12 +275,30 @@ pub struct EnemyPlayerSnapshot {
     pub items: Vec<String>,
 }
 
+pub type EnemyHeroSnap = EnemyPlayerSnapshot;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BoardSnapshotPatch {
+    pub hero_id: Option<String>,
+    pub is_dead: Option<bool>,
+    #[serde(default)]
+    pub respawn_timer: Option<f64>,
+    pub current_gold: Option<f64>,
+    pub game_time_seconds: Option<f64>,
+    pub owned_item_ids: Option<Vec<String>>,
+    pub ally_has_anti_heal: Option<bool>,
+    pub enemies: Option<Vec<EnemyPlayerSnapshot>>,
+}
+
 /// 10-player board snapshot from `https://127.0.0.1:2999/liveclientdata/allgamedata`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BoardSnapshot {
     pub hero_id: String,
     pub is_dead: bool,
+    #[serde(default)]
+    pub respawn_timer: f64,
     pub current_gold: f64,
     pub game_time_seconds: f64,
     pub owned_item_ids: Vec<String>,
@@ -290,6 +311,7 @@ impl Default for BoardSnapshot {
         Self {
             hero_id: "96".to_string(),
             is_dead: false,
+            respawn_timer: 0.0,
             current_gold: 1400.0,
             game_time_seconds: 0.0,
             owned_item_ids: Vec::new(),
@@ -375,6 +397,8 @@ pub struct GrayscreenBrief {
     pub recommended_buys: Vec<RecipeComponent>,
     pub tear_early_buy_recommended: bool,
     pub gold_left_after_buys: u32,
+    #[serde(default)]
+    pub urgent_counter_item: Option<RecipeComponent>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -410,6 +434,8 @@ pub struct TacticalPlan {
     pub core_item_ids: Vec<String>,
     pub core_build_win_rate: Option<f64>,
     pub core_build_pick_rate: Option<f64>,
+    #[serde(default)]
+    pub core_build_source: String,
     pub flex_item_ids: Vec<String>,
     pub blocked_item_ids: Vec<String>,
     pub counter_alerts: Vec<CounterAlert>,

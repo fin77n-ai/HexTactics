@@ -61,34 +61,29 @@ pub struct PixelRect {
     pub h: u32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct LogicalRect {
-    pub x: f64,
-    pub y: f64,
-    pub w: f64,
-    pub h: f64,
-}
-
 /// Convert a normalized centered-16:9 box into physical window-relative pixel coordinates.
-/// Formula (SPEC §2 Closed-Loop C):
+/// Supports 16:9 (`1920x1080`, `2560x1440`, `4K`), 21:9 ultrawide (`3440x1440`),
+/// and 16:10 gaming laptops (`2560x1600`, `1920x1200`) via symmetric centered 16:9 viewport:
 ///   virtual_w = min(W, H * 16 / 9)
+///   virtual_h = min(H, W * 9 / 16)
 ///   offset_x  = (W - virtual_w) / 2
-///   x_phys    = offset_x + norm.x * virtual_w
-///   y_phys    = norm.y * H
+///   offset_y  = (H - virtual_h) / 2
 pub fn convert_norm_rect(norm: &NormBox, win_w: u32, win_h: u32) -> PixelRect {
     let w_f = win_w as f64;
     let h_f = win_h as f64;
     let virt_w = w_f.min(h_f * 16.0 / 9.0);
+    let virt_h = h_f.min(w_f * 9.0 / 16.0);
     let off_x = (w_f - virt_w) / 2.0;
+    let off_y = (h_f - virt_h) / 2.0;
 
     let rx = (off_x + norm.x * virt_w).round().max(0.0) as i32;
-    let ry = (norm.y * h_f).round().max(0.0) as i32;
+    let ry = (off_y + norm.y * virt_h).round().max(0.0) as i32;
 
     let max_w = (win_w as i32 - rx).max(1) as u32;
     let max_h = (win_h as i32 - ry).max(1) as u32;
 
     let rw = ((norm.w * virt_w).round().max(1.0) as u32).min(max_w);
-    let rh = ((norm.h * h_f).round().max(1.0) as u32).min(max_h);
+    let rh = ((norm.h * virt_h).round().max(1.0) as u32).min(max_h);
 
     PixelRect {
         x: rx,
@@ -98,17 +93,110 @@ pub fn convert_norm_rect(norm: &NormBox, win_w: u32, win_h: u32) -> PixelRect {
     }
 }
 
-/// Compute screen-space logical bounds for the 48px-tall compact `cards-hud` top bar
+fn draw_rect_outline(img: &mut image::RgbaImage, rect: PixelRect, color: image::Rgba<u8>, thickness: u32) {
+    let w = img.width() as i32;
+    let h = img.height() as i32;
+    let x0 = rect.x.max(0);
+    let y0 = rect.y.max(0);
+    let x1 = (rect.x + rect.w as i32 - 1).min(w - 1);
+    let y1 = (rect.y + rect.h as i32 - 1).min(h - 1);
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+    let t = thickness.max(1) as i32;
+    for d in 0..t {
+        let top = (y0 + d).min(y1);
+        let bot = (y1 - d).max(y0);
+        for x in x0..=x1 {
+            img.put_pixel(x as u32, top as u32, color);
+            img.put_pixel(x as u32, bot as u32, color);
+        }
+        let left = (x0 + d).min(x1);
+        let right = (x1 - d).max(x0);
+        for y in y0..=y1 {
+            img.put_pixel(left as u32, y as u32, color);
+            img.put_pixel(right as u32, y as u32, color);
+        }
+    }
+}
+
+/// Render an annotated ROI diagnostic PNG showing `header_gate_box` (bright green),
+/// `cards_3` title boxes (cyan), `cards_4` title boxes (amber), and `tactics_drawer_anchor` (gold).
+pub fn render_annotated_roi_png(
+    frame: &image::RgbaImage,
+    roi: &RoiConfig,
+    out_path: &Path,
+) -> Result<String, String> {
+    let mut canvas = frame.clone();
+    let w = canvas.width();
+    let h = canvas.height();
+
+    // Bright green: header_gate_box
+    draw_rect_outline(
+        &mut canvas,
+        convert_norm_rect(&roi.header_gate_box, w, h),
+        image::Rgba([34, 235, 110, 255]),
+        2,
+    );
+
+    // Cyan: cards_3 title_boxes
+    if let Some(slots) = roi.layouts.get("cards_3") {
+        for slot in slots {
+            draw_rect_outline(
+                &mut canvas,
+                convert_norm_rect(&slot.title_box, w, h),
+                image::Rgba([0, 230, 255, 255]),
+                2,
+            );
+        }
+    }
+
+    // Amber: cards_4 title_boxes
+    if let Some(slots) = roi.layouts.get("cards_4") {
+        for slot in slots {
+            draw_rect_outline(
+                &mut canvas,
+                convert_norm_rect(&slot.title_box, w, h),
+                image::Rgba([255, 165, 30, 255]),
+                2,
+            );
+        }
+    }
+
+    // Gold: tactics_drawer_anchor
+    draw_rect_outline(
+        &mut canvas,
+        convert_norm_rect(&roi.tactics_drawer_anchor, w, h),
+        image::Rgba([245, 200, 66, 255]),
+        2,
+    );
+
+    canvas
+        .save(out_path)
+        .map_err(|e| format!("Failed to save ROI diagnostic PNG {}: {e}", out_path.display()))?;
+    Ok(out_path.to_string_lossy().to_string())
+}
+
+pub const CARDS_HUD_HEIGHT_NORMAL: f64 = 132.0;
+pub const CARDS_HUD_HEIGHT_WITH_BANNER: f64 = 164.0;
+pub const TACTICS_DRAWER_WIDTH: f64 = 360.0;
+pub const TACTICS_DRAWER_HEIGHT: f64 = 640.0;
+
+/// Compute screen-space physical pixel bounds for the compact `cards-hud` top bar
 /// spanning across the active 3-card or 4-card `hud_anchor` boxes.
-pub fn compute_cards_hud_logical_bounds(
+/// Multi-monitor DPI safe: preserves exact Win32 physical origin & width without dividing
+/// global physical coordinates by a potentially stale monitor scale factor.
+#[allow(clippy::too_many_arguments)]
+pub fn compute_cards_hud_physical_bounds(
     roi: &RoiConfig,
     card_count: usize,
     win_origin_x: i32,
     win_origin_y: i32,
     win_w: u32,
     win_h: u32,
-    scale_factor: f64,
-) -> Option<LogicalRect> {
+    target_scale_factor: f64,
+    has_reroll_banner: bool,
+) -> Option<PixelRect> {
     let key = if card_count == 4 { "cards_4" } else { "cards_3" };
     let slots = roi.layouts.get(key)?;
     if slots.is_empty() {
@@ -121,33 +209,51 @@ pub fn compute_cards_hud_logical_bounds(
     let phys_left = win_origin_x + first.x;
     let phys_top = win_origin_y + first.y;
     let phys_right = win_origin_x + last.x + last.w as i32;
-    let phys_w = (phys_right - phys_left).max(240) as f64;
+    let phys_w = (phys_right - phys_left).max(240) as u32;
 
-    let sf = if scale_factor > 0.1 { scale_factor } else { 1.0 };
-    Some(LogicalRect {
-        x: phys_left as f64 / sf,
-        y: phys_top as f64 / sf,
-        w: phys_w / sf,
-        h: 78.0,
+    let sf = if target_scale_factor > 0.1 {
+        target_scale_factor
+    } else {
+        1.0
+    };
+    let logical_h = if has_reroll_banner {
+        CARDS_HUD_HEIGHT_WITH_BANNER
+    } else {
+        CARDS_HUD_HEIGHT_NORMAL
+    };
+    let phys_h = (logical_h * sf).round().max(1.0) as u32;
+
+    Some(PixelRect {
+        x: phys_left,
+        y: phys_top,
+        w: phys_w,
+        h: phys_h,
     })
 }
 
-/// Compute screen-space logical bounds for the right-side `tactics-drawer` compact window.
-pub fn compute_drawer_logical_bounds(
+/// Compute screen-space physical pixel bounds for the right-side `tactics-drawer` compact window.
+/// Clamps physical height to `(win_h - 32).max(320)` so 720p/900p windows never overflow the game client.
+pub fn compute_drawer_physical_bounds(
     roi: &RoiConfig,
     win_origin_x: i32,
     win_origin_y: i32,
     win_w: u32,
     win_h: u32,
-    scale_factor: f64,
-) -> LogicalRect {
+    target_scale_factor: f64,
+) -> PixelRect {
     let rect = convert_norm_rect(&roi.tactics_drawer_anchor, win_w, win_h);
-    let sf = if scale_factor > 0.1 { scale_factor } else { 1.0 };
-    LogicalRect {
-        x: (win_origin_x + rect.x) as f64 / sf,
-        y: (win_origin_y + rect.y) as f64 / sf,
-        w: 360.0,
-        h: 520.0,
+    let sf = if target_scale_factor > 0.1 {
+        target_scale_factor
+    } else {
+        1.0
+    };
+    let desired_h = (TACTICS_DRAWER_HEIGHT * sf).round().max(1.0) as u32;
+    let max_h = win_h.saturating_sub(32).max(320);
+    PixelRect {
+        x: win_origin_x + rect.x,
+        y: win_origin_y + rect.y,
+        w: (TACTICS_DRAWER_WIDTH * sf).round().max(1.0) as u32,
+        h: desired_h.min(max_h),
     }
 }
 
@@ -190,17 +296,47 @@ impl HotRoiLoader {
     }
 }
 
+fn is_valid_project_root(dir: &Path) -> bool {
+    dir.join("config").join("rois.json").exists()
+        && dir
+            .join("data")
+            .join("aramhex")
+            .join("meta.json")
+            .exists()
+}
+
 pub fn resolve_project_root() -> PathBuf {
     if let Ok(custom) = std::env::var("HEXTACTICS_ROOT") {
         let p = PathBuf::from(custom);
-        if p.join("config").join("rois.json").exists() {
+        if is_valid_project_root(&p) {
             return p;
         }
     }
+    #[cfg(test)]
+    {
+        let manifest_parent = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."));
+        if is_valid_project_root(&manifest_parent) {
+            return manifest_parent;
+        }
+    }
     if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            for candidate in [
+                exe_dir.join("resources"),
+                exe_dir.join("_up_"),
+                exe_dir.to_path_buf(),
+            ] {
+                if is_valid_project_root(&candidate) {
+                    return candidate;
+                }
+            }
+        }
         let mut cur = exe.parent().map(Path::to_path_buf);
         while let Some(dir) = cur {
-            if dir.join("config").join("rois.json").exists() {
+            if is_valid_project_root(&dir) {
                 return dir;
             }
             cur = dir.parent().map(Path::to_path_buf);
@@ -210,7 +346,7 @@ pub fn resolve_project_root() -> PathBuf {
         .parent()
         .map(Path::to_path_buf)
         .unwrap_or_else(|| PathBuf::from("."));
-    if manifest_parent.join("config").join("rois.json").exists() {
+    if is_valid_project_root(&manifest_parent) {
         return manifest_parent;
     }
     std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
@@ -242,10 +378,63 @@ mod tests {
         assert_eq!(gate_21_9.w, 512);
         assert_eq!(gate_21_9.h, 65);
 
-        // 4K 150% DPI logical HUD anchor check
-        let hud_4k = compute_cards_hud_logical_bounds(&roi, 3, 0, 0, 3840, 2160, 1.5)
+        // 4K 150% DPI physical HUD anchor check + dynamic reroll banner height
+        let hud_4k = compute_cards_hud_physical_bounds(&roi, 3, 0, 0, 3840, 2160, 1.5, false)
             .expect("3-card HUD bounds");
-        assert_eq!(hud_4k.h, 78.0);
-        assert!(hud_4k.x > 500.0 && hud_4k.w > 700.0);
+        assert_eq!(hud_4k.h, (CARDS_HUD_HEIGHT_NORMAL * 1.5).round() as u32);
+        assert!(hud_4k.x > 750 && hud_4k.w > 1050);
+
+        let hud_4k_reroll =
+            compute_cards_hud_physical_bounds(&roi, 3, 0, 0, 3840, 2160, 1.5, true)
+                .expect("3-card HUD reroll bounds");
+        assert_eq!(
+            hud_4k_reroll.h,
+            (CARDS_HUD_HEIGHT_WITH_BANNER * 1.5).round() as u32
+        );
+
+        // Multi-monitor physical placement preserves secondary monitor physical origin
+        let hud_sec = compute_cards_hud_physical_bounds(
+            &roi, 3, 2560, 0, 1920, 1080, 1.25, true,
+        )
+        .expect("secondary monitor physical HUD bounds");
+        assert!(hud_sec.x > 2560);
+        assert_eq!(
+            hud_sec.h,
+            (CARDS_HUD_HEIGHT_WITH_BANNER * 1.25).round() as u32
+        );
+
+        let drawer = compute_drawer_physical_bounds(&roi, 0, 0, 1920, 1080, 1.0);
+        assert_eq!(drawer.w, TACTICS_DRAWER_WIDTH as u32);
+        assert_eq!(drawer.h, TACTICS_DRAWER_HEIGHT as u32);
+
+        // 720p drawer clamping: physical height must not exceed (client.height - 32).max(320)
+        let drawer_720p = compute_drawer_physical_bounds(&roi, 0, 0, 1280, 720, 1.5);
+        assert_eq!(drawer_720p.h, 720 - 32);
+
+        // 16:10 gaming laptop (2560x1600): virtual_w = 2560, virtual_h = 1440, off_x = 0, off_y = 80
+        let gate_16_10 = convert_norm_rect(&roi.header_gate_box, 2560, 1600);
+        assert_eq!(gate_16_10.x, 1024);
+        assert_eq!(gate_16_10.y, 80 + (roi.header_gate_box.y * 1440.0).round() as i32);
+        assert_eq!(gate_16_10.w, 512);
+        assert_eq!(gate_16_10.h, 65);
+    }
+
+    #[test]
+    fn test_render_annotated_roi_png_writes_valid_png() {
+        let root = resolve_project_root();
+        let mut loader = HotRoiLoader::load(root.join("config").join("rois.json"))
+            .expect("config/rois.json must load");
+        let roi = loader.get().clone();
+
+        let frame = image::RgbaImage::from_pixel(1920, 1080, image::Rgba([14, 18, 28, 255]));
+        let out_path = std::env::temp_dir().join("hextactics_test_roi_diag.png");
+        let saved = render_annotated_roi_png(&frame, &roi, &out_path)
+            .expect("render_annotated_roi_png should succeed");
+        assert_eq!(saved, out_path.to_string_lossy());
+        let loaded = image::open(&out_path)
+            .expect("saved PNG must be readable")
+            .to_rgba8();
+        assert_eq!(loaded.dimensions(), (1920, 1080));
+        let _ = fs::remove_file(&out_path);
     }
 }

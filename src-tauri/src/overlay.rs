@@ -1,7 +1,16 @@
 use crate::roi::{
-    compute_cards_hud_logical_bounds, compute_drawer_logical_bounds, LogicalRect, RoiConfig,
+    compute_cards_hud_physical_bounds, compute_drawer_physical_bounds, PixelRect, RoiConfig,
 };
-use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, WebviewWindow};
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, WebviewWindow};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OverlayInteractionMode {
+    #[default]
+    ClickThrough,
+    Interactive,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WindowPhysBounds {
@@ -21,28 +30,16 @@ pub enum ForegroundTarget {
 
 #[derive(Debug, Default)]
 pub struct OverlayLayoutCache {
-    last_hud_rect: Option<LogicalRect>,
-    last_drawer_rect: Option<LogicalRect>,
+    last_hud_rect: Option<PixelRect>,
+    last_drawer_rect: Option<PixelRect>,
     hud_visible: bool,
     drawer_visible: bool,
+    interaction_mode: OverlayInteractionMode,
 }
 
-fn rect_approx_eq(a: Option<LogicalRect>, b: LogicalRect) -> bool {
-    match a {
-        Some(prev) => {
-            (prev.x - b.x).abs() < 0.5
-                && (prev.y - b.y).abs() < 0.5
-                && (prev.w - b.w).abs() < 0.5
-                && (prev.h - b.h).abs() < 0.5
-        }
-        None => false,
-    }
-}
-
-/// Apply permanent click-through, non-activating, zero-shadow, capture-excluded Win32 styles:
+/// Apply default click-through, non-activating, zero-shadow, capture-excluded Win32 styles:
 /// - `WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT`
-///   (100% mouse click-through so gameplay clicks NEVER get intercepted; statically set once so
-///   there is zero dynamic toggle flicker).
+///   (default mouse click-through so gameplay clicks never get intercepted; toggled on demand via `Ctrl+Alt+C`).
 /// - Strips `WS_CAPTION | WS_THICKFRAME | WS_BORDER` and disables Windows 11 DWM non-client
 ///   rendering, rounded corners, and border color to eliminate any faint shadow box.
 /// - Calls `SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)` (`0x00000011`).
@@ -124,14 +121,64 @@ pub fn harden_overlay_window(_win: &WebviewWindow) -> Result<isize, String> {
     Ok(0)
 }
 
+/// Toggle overlay interactivity (`Ctrl+Alt+C`):
+/// - `interactive = false` (`ClickThrough`): sets `WS_EX_TRANSPARENT` so clicks pass straight through to League.
+/// - `interactive = true` (`Interactive`): clears `WS_EX_TRANSPARENT` while keeping `WS_EX_NOACTIVATE` set
+///   so clicking the overlay NEVER steals focus or alt-tabs League!
+#[cfg(windows)]
+pub fn set_overlay_interactive(win: &WebviewWindow, interactive: bool) -> Result<(), String> {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, HWND_TOPMOST,
+        SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WS_EX_LAYERED,
+        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    };
+
+    let raw_hwnd = win.hwnd().map_err(|e| format!("hwnd error: {e}"))?;
+    let hwnd = HWND(raw_hwnd.0);
+
+    unsafe {
+        let cur_ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        let base_ex = cur_ex
+            | WS_EX_LAYERED.0
+            | WS_EX_TOPMOST.0
+            | WS_EX_NOACTIVATE.0
+            | WS_EX_TOOLWINDOW.0;
+        let desired_ex = if interactive {
+            base_ex & !WS_EX_TRANSPARENT.0
+        } else {
+            base_ex | WS_EX_TRANSPARENT.0
+        };
+        if desired_ex != cur_ex {
+            let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, desired_ex as isize);
+            let _ = SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn set_overlay_interactive(win: &WebviewWindow, interactive: bool) -> Result<(), String> {
+    let _ = win.set_ignore_cursor_events(!interactive);
+    Ok(())
+}
+
 /// Show an overlay window strictly without activating it (`SW_SHOWNOACTIVATE`),
 /// preventing DX11 SwapChain focus disruption on League of Legends.
+/// Initial Win32 hardening is applied once at startup; never re-hardens on show!
 #[cfg(windows)]
 fn show_window_no_activate(win: &WebviewWindow) {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_SHOWNOACTIVATE};
 
-    let _ = harden_overlay_window(win);
     if let Ok(raw_hwnd) = win.hwnd() {
         unsafe {
             let _ = ShowWindow(HWND(raw_hwnd.0), SW_SHOWNOACTIVATE);
@@ -251,28 +298,33 @@ pub fn inspect_foreground_state(_own_hwnds: &[isize]) -> (ForegroundTarget, Opti
 }
 
 #[derive(Debug, Clone, Copy)]
-pub struct OverlaySyncParams {
+pub struct OverlayPresenterParams {
     pub has_active_offer: bool,
     pub offer_card_count: usize,
+    pub has_reroll_banner: bool,
     pub user_show_hud: bool,
     pub user_show_drawer: bool,
     pub fixture_replay_mode: bool,
+    pub interaction_mode: OverlayInteractionMode,
 }
 
-pub fn sync_overlay_windows(
+pub fn sync_overlay_windows_v2(
     app: &AppHandle,
     roi: &RoiConfig,
     own_hwnds: &[isize],
-    params: OverlaySyncParams,
+    params: OverlayPresenterParams,
     cache: &mut OverlayLayoutCache,
-) {
-    let OverlaySyncParams {
+) -> ForegroundTarget {
+    let OverlayPresenterParams {
         has_active_offer,
         offer_card_count,
+        has_reroll_banner,
         user_show_hud,
         user_show_drawer,
         fixture_replay_mode,
+        interaction_mode,
     } = params;
+
     let (fg_state, target_bounds) = inspect_foreground_state(own_hwnds);
 
     let should_display_overlays = match fg_state {
@@ -280,6 +332,17 @@ pub fn sync_overlay_windows(
         ForegroundTarget::OwnOverlay => target_bounds.is_some() || fixture_replay_mode,
         ForegroundTarget::OtherExternal => false,
     };
+
+    let mode_changed = cache.interaction_mode != interaction_mode;
+    if mode_changed {
+        let interactive = interaction_mode == OverlayInteractionMode::Interactive;
+        for label in ["cards-hud", "tactics-drawer"] {
+            if let Some(w) = app.get_webview_window(label) {
+                let _ = set_overlay_interactive(&w, interactive);
+            }
+        }
+        cache.interaction_mode = interaction_mode;
+    }
 
     if let Some(hud_win) = app.get_webview_window("cards-hud") {
         let want_hud = should_display_overlays && user_show_hud && has_active_offer;
@@ -292,7 +355,7 @@ pub fn sync_overlay_windows(
                 width: 1920,
                 height: 1080,
             });
-            if let Some(rect) = compute_cards_hud_logical_bounds(
+            if let Some(rect) = compute_cards_hud_physical_bounds(
                 roi,
                 offer_card_count,
                 bounds.left,
@@ -300,10 +363,11 @@ pub fn sync_overlay_windows(
                 bounds.width,
                 bounds.height,
                 sf,
+                has_reroll_banner,
             ) {
-                if !rect_approx_eq(cache.last_hud_rect, rect) {
-                    let _ = hud_win.set_position(LogicalPosition::new(rect.x, rect.y));
-                    let _ = hud_win.set_size(LogicalSize::new(rect.w, rect.h));
+                if cache.last_hud_rect != Some(rect) {
+                    let _ = hud_win.set_position(PhysicalPosition::new(rect.x, rect.y));
+                    let _ = hud_win.set_size(PhysicalSize::new(rect.w, rect.h));
                     cache.last_hud_rect = Some(rect);
                 }
             }
@@ -328,7 +392,7 @@ pub fn sync_overlay_windows(
                 width: 1920,
                 height: 1080,
             });
-            let rect = compute_drawer_logical_bounds(
+            let rect = compute_drawer_physical_bounds(
                 roi,
                 bounds.left,
                 bounds.top,
@@ -336,9 +400,9 @@ pub fn sync_overlay_windows(
                 bounds.height,
                 sf,
             );
-            if !rect_approx_eq(cache.last_drawer_rect, rect) {
-                let _ = drawer_win.set_position(LogicalPosition::new(rect.x, rect.y));
-                let _ = drawer_win.set_size(LogicalSize::new(rect.w, rect.h));
+            if cache.last_drawer_rect != Some(rect) {
+                let _ = drawer_win.set_position(PhysicalPosition::new(rect.x, rect.y));
+                let _ = drawer_win.set_size(PhysicalSize::new(rect.w, rect.h));
                 cache.last_drawer_rect = Some(rect);
             }
             if !cache.drawer_visible {
@@ -350,4 +414,6 @@ pub fn sync_overlay_windows(
             cache.drawer_visible = false;
         }
     }
+
+    fg_state
 }

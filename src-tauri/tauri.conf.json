@@ -14,9 +14,9 @@
     "windows": [
       {
         "label": "workbench",
-        "title": "HexTactics - 海斗战棋参谋",
+        "title": "HexTactics · 海斗战棋参谋主控台",
         "url": "index.html",
-        "width": 1280,
+        "width": 1240,
         "height": 820,
         "resizable": true,
         "center": true,
@@ -26,8 +26,8 @@
         "label": "cards-hud",
         "title": "HexTactics-CardsHud",
         "url": "index.html?window=cards-hud",
-        "width": 840,
-        "height": 78,
+        "width": 860,
+        "height": 132,
         "x": 360,
         "y": 148,
         "decorations": false,
@@ -44,7 +44,7 @@
         "title": "HexTactics-TacticsDrawer",
         "url": "index.html?window=tactics-drawer",
         "width": 360,
-        "height": 520,
+        "height": 640,
         "x": 1560,
         "y": 190,
         "decorations": false,
@@ -62,8 +62,12 @@
     }
   },
   "bundle": {
-    "active": false,
-    "targets": [],
+    "active": true,
+    "targets": "all",
+    "resources": {
+      "../data/**/*": "data/",
+      "../config/**/*": "config/"
+    },
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

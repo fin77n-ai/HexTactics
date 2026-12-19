@@ -4,7 +4,21 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
+use std::sync::OnceLock;
 use std::time::Duration;
+
+fn shared_byok_client() -> Option<&'static Client> {
+    static CLIENT: OnceLock<Option<Client>> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            Client::builder()
+                .timeout(Duration::from_secs(3))
+                .connect_timeout(Duration::from_millis(1500))
+                .build()
+                .ok()
+        })
+        .as_ref()
+}
 
 #[derive(Debug, Clone)]
 pub struct ByokConfig {
@@ -114,11 +128,7 @@ pub fn fetch_byok_two_line_brief(cfg: &ByokConfig, trigger: &str, plan: &Tactica
         return None;
     }
 
-    let client = Client::builder()
-        .timeout(Duration::from_secs(3))
-        .connect_timeout(Duration::from_millis(1500))
-        .build()
-        .ok()?;
+    let client = shared_byok_client()?;
 
     let track_name = plan
         .locked_track

@@ -2,13 +2,16 @@
 node_modules/
 dist/
 src-tauri/target/
+src-tauri/gen/schemas/macOS-schema.json
 release/
 artifacts/
+dist-windows/
 
 # Local Secrets, Logs & Personal Live Captures
 .env
 .env.local
 *.log
+hextactics-roi-diagnostic.png
 tests/fixtures/live_*.png
 
 # OS & Editor Files

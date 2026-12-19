@@ -19,6 +19,9 @@ try {
     npx tsc --noEmit
     if ($LASTEXITCODE -ne 0) { throw "[FAIL] tsc typecheck failed ($LASTEXITCODE)" }
 
+    npm test
+    if ($LASTEXITCODE -ne 0) { throw "[FAIL] vitest frontend tests failed ($LASTEXITCODE)" }
+
     npm run build
     if ($LASTEXITCODE -ne 0) { throw "[FAIL] frontend build failed ($LASTEXITCODE)" }
 } finally {

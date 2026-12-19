@@ -1,7 +1,7 @@
 use crate::domain::{
     AramhexMeta, AugmentMeta, CompTracksConfig, CoreBuildEntry, HeroAugmentItemGroup,
     HeroAugmentStat, HeroItemStat, HeroSpellStat, HeroStat, ItemMeta, ItemRecipe,
-    OpggMayhemDataset,
+    OpggMayhemDataset, StatBand,
 };
 use serde::de::DeserializeOwned;
 use std::collections::HashMap;
@@ -155,5 +155,64 @@ impl StatsDb {
             .unwrap_or(raw_champion_name);
         let key = normalize_lookup_key(stripped);
         self.champion_lookup.get(&key).cloned()
+    }
+
+    pub fn hero_icon_url(hero_id: &str) -> String {
+        format!(
+            "https://raw.communitydragon.org/latest/plugins/rcp-be-lol-game-data/global/default/v1/champion-icons/{hero_id}.png"
+        )
+    }
+
+    pub fn item_icon_url(&self, item_id: &str) -> String {
+        self.item_metadata
+            .get(item_id)
+            .map(|m| m.icon.clone())
+            .unwrap_or_default()
+    }
+
+    /// Resolve top summoner spell pair from `hero_spells_top` / `hero_spells_all`
+    /// as enrichment/fallback when OP.GG summoner spell data is missing.
+    pub fn top_summoner_spells(&self, hero_id: &str, band: StatBand) -> Vec<String> {
+        let spell_map = match band {
+            StatBand::Top => self
+                .hero_spells_top
+                .get(hero_id)
+                .or_else(|| self.hero_spells_all.get(hero_id)),
+            StatBand::All => self.hero_spells_all.get(hero_id),
+        };
+        let Some(map) = spell_map else {
+            return Vec::new();
+        };
+        let min_games = match band {
+            StatBand::Top => 50,
+            StatBand::All => 200,
+        };
+        let best_pair = map
+            .iter()
+            .filter(|(_, s)| s.games >= min_games)
+            .max_by(|a, b| {
+                a.1.win_rate
+                    .partial_cmp(&b.1.win_rate)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .or_else(|| map.iter().max_by_key(|(_, s)| s.games));
+        let Some((pair_key, _)) = best_pair else {
+            return Vec::new();
+        };
+        pair_key
+            .split('+')
+            .map(|id| match id.trim() {
+                "1" => "净化".to_string(),
+                "3" => "虚弱".to_string(),
+                "4" => "闪现".to_string(),
+                "6" => "疾跑".to_string(),
+                "7" => "治疗".to_string(),
+                "13" => "清晰术".to_string(),
+                "14" => "点燃".to_string(),
+                "21" => "屏障".to_string(),
+                "32" => "雪球".to_string(),
+                other => format!("召唤师技能 #{other}"),
+            })
+            .collect()
     }
 }

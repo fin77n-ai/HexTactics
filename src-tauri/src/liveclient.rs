@@ -1,6 +1,8 @@
 use crate::domain::{MatchState, TacticalPlan};
 use crate::engine::TacticsEngine;
-use crate::sensor::{BoardSnapshotPatch, EnemySnapshotDto, GameEvent, ObservationSource};
+use crate::sensor::{
+    BoardSnapshotPatch, EnemySnapshotDto, GameEvent, ObservationSource, SensorHealthReport,
+};
 use crate::stats_db::StatsDb;
 use reqwest::blocking::Client;
 use serde::Deserialize;
@@ -47,7 +49,7 @@ struct RiotScores {
 #[derive(Debug, Deserialize)]
 struct RiotItem {
     #[serde(rename = "itemID")]
-    item_id: u32,
+    item_id: u64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -66,10 +68,36 @@ struct RiotPlayer {
     team: String,
     #[serde(rename = "isDead", default)]
     is_dead: bool,
+    #[serde(default, rename = "respawnTimer")]
+    respawn_timer: f64,
     #[serde(default)]
     scores: RiotScores,
     #[serde(default)]
     items: Vec<RiotItem>,
+}
+
+/// Normalize Riot 6-digit mode-prefixed item IDs (e.g. Arena/Mayhem `223084` -> `"3084"`,
+/// `223153` -> `"3153"`, `443089` -> `"3089"`) back to canonical base item IDs when recognized.
+pub fn normalize_riot_item_id(raw_id: u64, db: &StatsDb) -> String {
+    let raw_str = raw_id.to_string();
+    if db.item_metadata.contains_key(&raw_str)
+        || db.mayhem_champions.extra_items_zh.contains_key(&raw_str)
+    {
+        return raw_str;
+    }
+    if raw_id >= 10_000 {
+        let mod_10k = (raw_id % 10_000).to_string();
+        if db.item_metadata.contains_key(&mod_10k)
+            || db.mayhem_champions.extra_items_zh.contains_key(&mod_10k)
+            || matches!(
+                mod_10k.as_str(),
+                "3084" | "3123" | "3916" | "3076" | "3033" | "3165" | "3075" | "6609"
+            )
+        {
+            return mod_10k;
+        }
+    }
+    raw_str
 }
 
 /// Strictly verify whether URL points exclusively to local loopback (`127.0.0.1` or `localhost`).
@@ -109,9 +137,18 @@ fn player_matches_active(p: &RiotPlayer, active: &RiotActivePlayer) -> bool {
     if !active.riot_id_game_name.is_empty() && p.riot_id_game_name == active.riot_id_game_name {
         return true;
     }
+    // Delimited `#` prefix match (e.g. active.summoner_name = "Player#CN1" vs p.riot_id_game_name = "Player")
     if !active.summoner_name.is_empty()
         && !p.riot_id_game_name.is_empty()
-        && active.summoner_name.starts_with(&p.riot_id_game_name)
+        && active.summoner_name.contains('#')
+        && active.summoner_name.split('#').next() == Some(p.riot_id_game_name.as_str())
+    {
+        return true;
+    }
+    if !active.riot_id.is_empty()
+        && !p.riot_id_game_name.is_empty()
+        && active.riot_id.contains('#')
+        && active.riot_id.split('#').next() == Some(p.riot_id_game_name.as_str())
     {
         return true;
     }
@@ -125,16 +162,15 @@ pub fn parse_allgamedata_json(raw_json: &str, db: &StatsDb) -> Result<BoardSnaps
         return Err("allPlayers is empty".to_string());
     }
 
-    let active = payload.active_player.as_ref();
-    let me = active
-        .and_then(|act| {
-            payload
-                .all_players
-                .iter()
-                .find(|p| player_matches_active(p, act))
-        })
-        .or_else(|| payload.all_players.first())
-        .ok_or_else(|| "Unable to locate active player".to_string())?;
+    let active = payload
+        .active_player
+        .as_ref()
+        .ok_or_else(|| "Missing activePlayer (spectator or loading screen)".to_string())?;
+    let me = payload
+        .all_players
+        .iter()
+        .find(|p| player_matches_active(p, active))
+        .ok_or_else(|| "Unable to match activePlayer in allPlayers".to_string())?;
 
     let hero_id = db
         .resolve_hero_id(&me.champion_name)
@@ -173,7 +209,7 @@ pub fn parse_allgamedata_json(raw_json: &str, db: &StatsDb) -> Result<BoardSnaps
             .items
             .iter()
             .filter(|i| i.item_id > 0)
-            .map(|i| i.item_id.to_string())
+            .map(|i| normalize_riot_item_id(i.item_id, db))
             .collect();
         if p.team == my_team {
             if item_ids
@@ -195,13 +231,14 @@ pub fn parse_allgamedata_json(raw_json: &str, db: &StatsDb) -> Result<BoardSnaps
         .items
         .iter()
         .filter(|i| i.item_id > 0)
-        .map(|i| i.item_id.to_string())
+        .map(|i| normalize_riot_item_id(i.item_id, db))
         .collect();
 
     Ok(BoardSnapshotPatch {
         hero_id,
         is_dead: me.is_dead,
-        current_gold: active.map(|a| a.current_gold).unwrap_or(0.0),
+        respawn_timer: me.respawn_timer.max(0.0),
+        current_gold: active.current_gold,
         game_time_seconds: payload.game_data.map(|g| g.game_time).unwrap_or(0.0),
         owned_item_ids,
         ally_has_anti_heal,
@@ -229,6 +266,7 @@ pub fn apply_board_patch_and_evaluate(
         state.board.hero_id = hid.clone();
     }
     state.board.is_dead = patch.is_dead;
+    state.board.respawn_timer = patch.respawn_timer;
     state.board.current_gold = patch.current_gold;
     state.board.game_time_seconds = patch.game_time_seconds;
     state.board.owned_item_ids = patch.owned_item_ids.clone();
@@ -254,6 +292,9 @@ pub struct LiveClient2999Sensor {
     last_poll: Instant,
     last_game_time: Option<f64>,
     last_hero_id: Option<String>,
+    has_connected_live: bool,
+    last_status: &'static str,
+    last_detail: String,
     force_poll: bool,
 }
 
@@ -271,18 +312,45 @@ impl LiveClient2999Sensor {
             last_poll: Instant::now() - Duration::from_secs(2),
             last_game_time: None,
             last_hero_id: None,
+            has_connected_live: false,
+            last_status: "idle",
+            last_detail: "Waiting for League LiveClient 2999".to_string(),
             force_poll: false,
         })
     }
 
     pub fn poll_once_now(&mut self) -> Option<(BoardSnapshotPatch, bool)> {
-        let resp = self.client.get(&self.url).send().ok()?;
+        let resp = match self.client.get(&self.url).send() {
+            Ok(r) => r,
+            Err(e) => {
+                self.last_status = "offline";
+                self.last_detail = format!("2999 unreachable: {e}");
+                return None;
+            }
+        };
         if !resp.status().is_success() {
+            self.last_status = "degraded";
+            self.last_detail = format!("HTTP {}", resp.status());
             return None;
         }
-        let body = resp.text().ok()?;
-        let patch = parse_allgamedata_json(&body, &self.db).ok()?;
+        let body = match resp.text() {
+            Ok(b) => b,
+            Err(e) => {
+                self.last_status = "degraded";
+                self.last_detail = format!("Read body error: {e}");
+                return None;
+            }
+        };
+        let patch = match parse_allgamedata_json(&body, &self.db) {
+            Ok(p) => p,
+            Err(e) => {
+                self.last_status = "degraded";
+                self.last_detail = e;
+                return None;
+            }
+        };
 
+        let first_connection = !self.has_connected_live;
         let time_went_backwards = self
             .last_game_time
             .map(|prev| patch.game_time_seconds + 20.0 < prev)
@@ -291,12 +359,18 @@ impl LiveClient2999Sensor {
             (Some(prev_h), Some(new_h)) => prev_h != new_h,
             _ => false,
         };
-        let is_new_match = time_went_backwards || hero_changed;
+        let is_new_match = first_connection || time_went_backwards || hero_changed;
 
+        self.has_connected_live = true;
         self.last_game_time = Some(patch.game_time_seconds);
         if patch.hero_id.is_some() {
             self.last_hero_id = patch.hero_id.clone();
         }
+        self.last_status = "ok";
+        self.last_detail = format!(
+            "LiveClient connected (t={:.0}s)",
+            patch.game_time_seconds
+        );
 
         Some((patch, is_new_match))
     }
@@ -322,6 +396,13 @@ impl ObservationSource for LiveClient2999Sensor {
     fn trigger_rescan(&mut self) {
         self.force_poll = true;
     }
+
+    fn health(&self) -> SensorHealthReport {
+        SensorHealthReport {
+            status: self.last_status,
+            detail: self.last_detail.clone(),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -329,13 +410,134 @@ mod tests {
     use super::*;
     use crate::engine::lock_augment;
     use crate::roi::resolve_project_root;
-    use std::process::{Child, Command, Stdio};
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Mutex;
 
-    struct MockServerGuard(Child);
-    impl Drop for MockServerGuard {
+    fn scenario_json(name: &str) -> &'static str {
+        match name {
+            "grayscreen_1650g" => {
+                r#"{
+                    "activePlayer": { "summonerName": "HexTester#CN1", "riotId": "HexTester#CN1", "riotIdGameName": "HexTester", "currentGold": 1650.0 },
+                    "gameData": { "gameTime": 615.0 },
+                    "allPlayers": [
+                        { "summonerName": "HexTester#CN1", "riotId": "HexTester#CN1", "riotIdGameName": "HexTester", "championName": "深渊巨口", "rawChampionName": "game_character_displayname_KogMaw", "team": "ORDER", "isDead": true, "scores": { "kills": 4 }, "items": [{ "itemID": 1043 }] },
+                        { "summonerName": "Enemy1", "championName": "暗裔剑魔", "team": "CHAOS", "isDead": false, "scores": { "kills": 9 }, "items": [{ "itemID": 3084 }] },
+                        { "summonerName": "Enemy2", "championName": "祖安狂人", "team": "CHAOS", "isDead": false, "scores": { "kills": 5 }, "items": [{ "itemID": 3084 }] }
+                    ]
+                }"#
+            }
+            "new_match" => {
+                r#"{
+                    "activePlayer": { "summonerName": "HexTester#CN1", "riotId": "HexTester#CN1", "riotIdGameName": "HexTester", "currentGold": 1400.0 },
+                    "gameData": { "gameTime": 12.0 },
+                    "allPlayers": [
+                        { "summonerName": "HexTester#CN1", "riotId": "HexTester#CN1", "riotIdGameName": "HexTester", "championName": "暴走萝莉", "rawChampionName": "game_character_displayname_Jinx", "team": "ORDER", "isDead": false, "scores": { "kills": 0 }, "items": [] }
+                    ]
+                }"#
+            }
+            _ => {
+                // double_heartsteel
+                r#"{
+                    "activePlayer": { "summonerName": "HexTester#CN1", "riotId": "HexTester#CN1", "riotIdGameName": "HexTester", "currentGold": 1400.0 },
+                    "gameData": { "gameTime": 520.0 },
+                    "allPlayers": [
+                        { "summonerName": "HexTester#CN1", "riotId": "HexTester#CN1", "riotIdGameName": "HexTester", "championName": "深渊巨口", "rawChampionName": "game_character_displayname_KogMaw", "team": "ORDER", "isDead": false, "scores": { "kills": 5 }, "items": [{ "itemID": 1043 }] },
+                        { "summonerName": "Enemy1", "championName": "Aatrox", "team": "CHAOS", "isDead": false, "scores": { "kills": 8 }, "items": [{ "itemID": 3084 }] },
+                        { "summonerName": "Enemy2", "championName": "DrMundo", "team": "CHAOS", "isDead": false, "scores": { "kills": 6 }, "items": [{ "itemID": 3084 }] }
+                    ]
+                }"#
+            }
+        }
+    }
+
+    struct InProcessMockServer {
+        port: u16,
+        scenario: Arc<Mutex<String>>,
+        stop: Arc<AtomicBool>,
+        handle: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl InProcessMockServer {
+        fn try_start(initial_scenario: &str) -> Option<Self> {
+            let listener = match TcpListener::bind("127.0.0.1:0") {
+                Ok(l) => l,
+                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return None,
+                Err(e) => panic!("ephemeral loopback port: {e:?}"),
+            };
+            let port = listener.local_addr().unwrap().port();
+            listener.set_nonblocking(true).unwrap();
+
+            let scenario = Arc::new(Mutex::new(initial_scenario.to_string()));
+            let stop = Arc::new(AtomicBool::new(false));
+            let sc_clone = Arc::clone(&scenario);
+            let stop_clone = Arc::clone(&stop);
+
+            let handle = std::thread::spawn(move || {
+                while !stop_clone.load(Ordering::Relaxed) {
+                    match listener.accept() {
+                        Ok((mut stream, _)) => {
+                            let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+                            let mut buf = [0u8; 1024];
+                            let n = stream.read(&mut buf).unwrap_or(0);
+                            let req = String::from_utf8_lossy(&buf[..n]);
+                            let path = req
+                                .lines()
+                                .next()
+                                .and_then(|l| l.split_whitespace().nth(1))
+                                .unwrap_or("/");
+
+                            let body = if let Some(next_sc) = path.strip_prefix("/_scenario/") {
+                                if let Ok(mut guard) = sc_clone.lock() {
+                                    *guard = next_sc.to_string();
+                                }
+                                r#"{"ok":true}"#.to_string()
+                            } else {
+                                let cur = sc_clone
+                                    .lock()
+                                    .map(|g| g.clone())
+                                    .unwrap_or_else(|_| "double_heartsteel".to_string());
+                                scenario_json(&cur).to_string()
+                            };
+
+                            let resp = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                body.len(),
+                                body
+                            );
+                            let _ = stream.write_all(resp.as_bytes());
+                            let _ = stream.flush();
+                        }
+                        Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(_) => break,
+                    }
+                }
+            });
+
+            Some(Self {
+                port,
+                scenario,
+                stop,
+                handle: Some(handle),
+            })
+        }
+
+        fn set_scenario(&self, name: &str) {
+            if let Ok(mut g) = self.scenario.lock() {
+                *g = name.to_string();
+            }
+        }
+    }
+
+    impl Drop for InProcessMockServer {
         fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
+            self.stop.store(true, Ordering::Relaxed);
+            if let Some(h) = self.handle.take() {
+                let _ = h.join();
+            }
         }
     }
 
@@ -355,67 +557,98 @@ mod tests {
     }
 
     #[test]
+    fn t04_exact_riot_id_matching_and_no_spectator_impersonation() {
+        let root = resolve_project_root();
+        let db = StatsDb::load_from_root(&root).expect("StatsDb load");
+
+        // Spectator mode: missing activePlayer must NOT impersonate allPlayers[0]
+        let spectator_json = r#"{
+            "gameData": { "gameTime": 100.0 },
+            "allPlayers": [
+                { "summonerName": "Stranger#CN1", "riotIdGameName": "Stranger", "championName": "Aatrox", "team": "ORDER", "isDead": false, "scores": { "kills": 1 }, "items": [] }
+            ]
+        }"#;
+        assert!(parse_allgamedata_json(spectator_json, &db).is_err());
+
+        // Prefix collision: active "FooBar" must NOT match player with riotIdGameName "Foo"
+        let prefix_collision_json = r#"{
+            "activePlayer": { "summonerName": "FooBar", "currentGold": 500.0 },
+            "gameData": { "gameTime": 100.0 },
+            "allPlayers": [
+                { "summonerName": "Foo#1111", "riotIdGameName": "Foo", "championName": "Aatrox", "team": "ORDER", "isDead": false, "scores": { "kills": 0 }, "items": [] },
+                { "summonerName": "FooBar", "riotIdGameName": "FooBar", "championName": "深渊巨口", "team": "ORDER", "isDead": false, "scores": { "kills": 2 }, "items": [] }
+            ]
+        }"#;
+        let parsed = parse_allgamedata_json(prefix_collision_json, &db).expect("exact match");
+        assert_eq!(parsed.hero_id.as_deref(), Some("96"));
+
+        // Delimited `#` match: active "Foo#1111" matches player with riotIdGameName "Foo"
+        let delimited_json = r#"{
+            "activePlayer": { "summonerName": "Foo#1111", "currentGold": 750.0 },
+            "gameData": { "gameTime": 120.0 },
+            "allPlayers": [
+                { "summonerName": "Other", "riotIdGameName": "Foo", "championName": "暴走萝莉", "team": "ORDER", "isDead": false, "scores": { "kills": 3 }, "items": [] }
+            ]
+        }"#;
+        let parsed_delim = parse_allgamedata_json(delimited_json, &db).expect("delimited match");
+        assert_eq!(parsed_delim.hero_id.as_deref(), Some("222"));
+    }
+
+    #[test]
     fn t04_mock_liveclient_four_scenarios_and_cross_match_reset() {
         let root = resolve_project_root();
         let db = Arc::new(StatsDb::load_from_root(&root).expect("StatsDb load"));
-        let probe_listener =
-            std::net::TcpListener::bind("127.0.0.1:0").expect("ephemeral loopback port");
-        let port = probe_listener.local_addr().unwrap().port();
-        drop(probe_listener);
+        let Some(server) = InProcessMockServer::try_start("double_heartsteel") else {
+            // Sandboxed environment without loopback TCP bind: verify all 3 scenarios & reset directly via parser
+            let patch_hs =
+                parse_allgamedata_json(scenario_json("double_heartsteel"), &db).expect("hs parse");
+            assert_eq!(patch_hs.hero_id.as_deref(), Some("96"));
+            let mut state = lock_augment(&MatchState::default(), "1029");
+            let plan_hs = apply_board_patch_and_evaluate(&mut state, &patch_hs, true, &db);
+            assert!(state.owned_augments.is_empty());
+            let alert_ids: Vec<&str> = plan_hs
+                .counter_alerts
+                .iter()
+                .map(|a| a.id.as_str())
+                .collect();
+            assert!(alert_ids.contains(&"anti_heartsteel_stack"));
+            assert!(alert_ids.contains(&"anti_heal_urgent"));
 
-        let script = root.join("scripts").join("mock-liveclient.ps1");
-        let ps_exe = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe";
-        let spawn_bin = if std::path::Path::new(ps_exe).exists() {
-            ps_exe
-        } else {
-            "powershell.exe"
+            state = lock_augment(&state, "1029");
+            let patch_gray =
+                parse_allgamedata_json(scenario_json("grayscreen_1650g"), &db).expect("gray parse");
+            assert!(patch_gray.is_dead);
+            assert_eq!(patch_gray.current_gold, 1650.0);
+            let plan_gray = apply_board_patch_and_evaluate(&mut state, &patch_gray, false, &db);
+            assert_eq!(
+                plan_gray.shopping_plan.target_item_id.as_deref(),
+                Some("3153")
+            );
+            assert!(!plan_gray.shopping_plan.recommended_buys.is_empty());
+
+            let patch_new =
+                parse_allgamedata_json(scenario_json("new_match"), &db).expect("new parse");
+            assert_eq!(patch_new.hero_id.as_deref(), Some("222"));
+            let _plan_new = apply_board_patch_and_evaluate(&mut state, &patch_new, true, &db);
+            assert!(state.owned_augments.is_empty());
+            assert_eq!(state.stage, 1);
+            return;
         };
 
-        let child = Command::new(spawn_bin)
-            .args([
-                "-NoProfile",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-File",
-                script.to_str().unwrap(),
-                "-Port",
-                &port.to_string(),
-                "-Scenario",
-                "double_heartsteel",
-            ])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("spawn mock-liveclient.ps1");
-        let mut guard = MockServerGuard(child);
-
-        let endpoint = format!("http://127.0.0.1:{port}/liveclientdata/allgamedata");
+        let endpoint = format!("http://127.0.0.1:{}/liveclientdata/allgamedata", server.port);
         let mut sensor =
             LiveClient2999Sensor::new(Arc::clone(&db), Some(endpoint)).expect("sensor init");
 
-        let deadline = Instant::now() + Duration::from_secs(12);
-        let mut first_poll = None;
-        while Instant::now() < deadline {
-            if let Some(res) = sensor.poll_once_now() {
-                first_poll = Some(res);
-                break;
-            }
-            if let Ok(Some(status)) = guard.0.try_wait() {
-                let mut err_s = String::new();
-                if let Some(mut se) = guard.0.stderr.take() {
-                    use std::io::Read;
-                    let _ = se.read_to_string(&mut err_s);
-                }
-                panic!("mock-liveclient.ps1 exited early ({status}): {err_s}");
-            }
-            std::thread::sleep(Duration::from_millis(150));
-        }
-        let (patch_hs, is_new_1) = first_poll.expect("mock server must respond");
-        assert!(!is_new_1);
+        // First live connection MUST emit is_new_match = true (First-Match Reset)
+        let (patch_hs, is_new_1) = sensor.poll_once_now().expect("mock server must respond");
+        assert!(is_new_1, "First live connection must trigger is_new_match reset");
         assert_eq!(patch_hs.hero_id.as_deref(), Some("96")); // 深渊巨口 -> 96 克格莫
+        assert_eq!(sensor.health().status, "ok");
 
         let mut state = lock_augment(&MatchState::default(), "1029");
         let plan_hs = apply_board_patch_and_evaluate(&mut state, &patch_hs, is_new_1, &db);
+        // After first-match reset, pre-game augments were cleared cleanly
+        assert!(state.owned_augments.is_empty());
         let alert_ids: Vec<&str> = plan_hs
             .counter_alerts
             .iter()
@@ -424,16 +657,12 @@ mod tests {
         assert!(alert_ids.contains(&"anti_heartsteel_stack"));
         assert!(alert_ids.contains(&"anti_heal_urgent"));
 
-        // Hot-switch scenario -> grayscreen_1650g
-        let switch_client = Client::builder().no_proxy().build().unwrap();
-        let sw1 = switch_client
-            .get(format!("http://127.0.0.1:{port}/_scenario/grayscreen_1650g"))
-            .send()
-            .expect("switch to grayscreen_1650g");
-        assert!(sw1.status().is_success());
+        // Lock an augment during match 1, then hot-switch scenario -> grayscreen_1650g
+        state = lock_augment(&state, "1029");
+        server.set_scenario("grayscreen_1650g");
 
         let (patch_gray, is_new_2) = sensor.poll_once_now().expect("poll grayscreen_1650g");
-        assert!(!is_new_2);
+        assert!(!is_new_2, "Same match must NOT trigger is_new_match");
         assert!(patch_gray.is_dead);
         assert_eq!(patch_gray.current_gold, 1650.0);
         let plan_gray = apply_board_patch_and_evaluate(&mut state, &patch_gray, is_new_2, &db);
@@ -444,11 +673,7 @@ mod tests {
         assert!(!plan_gray.shopping_plan.recommended_buys.is_empty());
 
         // Hot-switch scenario -> new_match (Jinx 暴走萝莉 -> 222, gameTime 12.0s)
-        let sw2 = switch_client
-            .get(format!("http://127.0.0.1:{port}/_scenario/new_match"))
-            .send()
-            .expect("switch to new_match");
-        assert!(sw2.status().is_success());
+        server.set_scenario("new_match");
 
         let (patch_new, is_new_3) = sensor.poll_once_now().expect("poll new_match");
         assert!(is_new_3, "Must detect cross-match reset");
@@ -459,5 +684,42 @@ mod tests {
             "OwnedAugments must be 100% cleared on new_match"
         );
         assert_eq!(state.stage, 1);
+    }
+
+    #[test]
+    fn t04_normalizes_six_digit_mode_prefixed_items_and_parses_respawn_timer() {
+        let root = resolve_project_root();
+        let db = StatsDb::load_from_root(&root).expect("StatsDb load");
+
+        assert_eq!(normalize_riot_item_id(223084, &db), "3084");
+        assert_eq!(normalize_riot_item_id(223153, &db), "3153");
+
+        let json = r#"{
+            "activePlayer": { "summonerName": "HexTester#CN1", "currentGold": 1800.0 },
+            "gameData": { "gameTime": 540.0 },
+            "allPlayers": [
+                {
+                    "summonerName": "HexTester#CN1",
+                    "championName": "深渊巨口",
+                    "team": "ORDER",
+                    "isDead": true,
+                    "respawnTimer": 22.5,
+                    "scores": { "kills": 3 },
+                    "items": [{ "itemID": 223153 }]
+                },
+                {
+                    "summonerName": "Enemy1",
+                    "championName": "Aatrox",
+                    "team": "CHAOS",
+                    "isDead": false,
+                    "scores": { "kills": 7 },
+                    "items": [{ "itemID": 223084 }]
+                }
+            ]
+        }"#;
+        let patch = parse_allgamedata_json(json, &db).expect("parse 6-digit items & respawnTimer");
+        assert_eq!(patch.owned_item_ids, vec!["3153"]);
+        assert_eq!(patch.enemies[0].items, vec!["3084"]);
+        assert!((patch.respawn_timer - 22.5).abs() < 1e-6);
     }
 }

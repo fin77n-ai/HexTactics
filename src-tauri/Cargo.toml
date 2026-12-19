@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "HexTactics - ARAM Mayhem Dynamic Comp Guide Overlay"
 authors = ["HexTactics Team"]
 edition = "2021"
-rust-version = "1.77"
+rust-version = "1.80"
 
 [lib]
 name = "hextactics_lib"
@@ -14,7 +14,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2.0", features = [] }
 
 [dependencies]
-tauri = { version = "2.3", features = [] }
+tauri = { version = "2.3", features = ["tray-icon"] }
 tauri-plugin-global-shortcut = "2.2"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
@@ -54,9 +54,4 @@ codegen-units = 1
 lto = true
 opt-level = "s"
 strip = true
-
-[patch.crates-io]
-muda = { path = "../vendor/muda" }
-tao = { path = "../vendor/tao" }
-global-hotkey = { path = "../vendor/global-hotkey" }
 
